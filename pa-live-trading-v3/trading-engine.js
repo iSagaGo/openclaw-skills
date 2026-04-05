@@ -43,17 +43,29 @@ function checkExit(position, currentKline, rrRatio = 1.0) {
 // ==================== 计算盈亏 ====================
 
 function calculatePnL(position, exitPrice, balance, leverage, takerFee) {
-  // P0-3: 边界条件检查，防止除零和NaN
-  if (!position.priceRisk || position.priceRisk <= 0 || isNaN(position.priceRisk)) {
+  // P0-3: 边界条件检查，防止除零和NaN [改进10]
+  if (!position.priceRisk || position.priceRisk <= 0 || isNaN(position.priceRisk) || !isFinite(position.priceRisk)) {
     console.error('calculatePnL: priceRisk异常:', position.priceRisk);
     return { pnl: 0, profit: 0, totalFee: 0 };
   }
-  if (!position.riskPerTrade || position.riskPerTrade <= 0 || position.riskPerTrade > 1) {
+  if (!position.riskPerTrade || position.riskPerTrade <= 0 || position.riskPerTrade > 1 || !isFinite(position.riskPerTrade)) {
     console.error('calculatePnL: riskPerTrade异常:', position.riskPerTrade);
     return { pnl: 0, profit: 0, totalFee: 0 };
   }
-  if (!position.allocation || position.allocation <= 0 || position.allocation > 1) {
+  if (!position.allocation || position.allocation <= 0 || position.allocation > 1 || !isFinite(position.allocation)) {
     console.error('calculatePnL: allocation异常:', position.allocation);
+    return { pnl: 0, profit: 0, totalFee: 0 };
+  }
+  if (!exitPrice || exitPrice <= 0 || isNaN(exitPrice) || !isFinite(exitPrice)) {
+    console.error('calculatePnL: exitPrice异常:', exitPrice);
+    return { pnl: 0, profit: 0, totalFee: 0 };
+  }
+  if (!position.entry || position.entry <= 0 || isNaN(position.entry) || !isFinite(position.entry)) {
+    console.error('calculatePnL: entry异常:', position.entry);
+    return { pnl: 0, profit: 0, totalFee: 0 };
+  }
+  if (!balance || balance <= 0 || isNaN(balance) || !isFinite(balance)) {
+    console.error('calculatePnL: balance异常:', balance);
     return { pnl: 0, profit: 0, totalFee: 0 };
   }
 

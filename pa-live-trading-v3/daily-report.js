@@ -38,7 +38,8 @@ function generateReport(mode) {
     const stateFile = path.join(__dirname, `data-${mode}`, 'live-state.json');
     if (fs.existsSync(stateFile)) {
       const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-      lastBalance = st.balance || 0;
+      // 兼容：可能是 number 或 {total: xxx} 对象
+      lastBalance = typeof st.balance === 'object' ? st.balance.total : (st.balance || 0);
     }
   } catch (e) {}
   if (!lastBalance && trades.length > 0) {

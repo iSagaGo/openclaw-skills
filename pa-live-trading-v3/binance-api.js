@@ -8,15 +8,45 @@ const Binance = require('binance-api-node').default;
 const fs = require('fs');
 const crypto = require('crypto');
 
-// 币种精度配置
+// 币种精度配置 [改进9 - 保留默认值，同时支持动态获取]
 const SYMBOL_PRECISION = {
   'BTCUSDT': { price: 1, quantity: 3 },
   'SOLUSDT': { price: 2, quantity: 1 },
   'ETHUSDT': { price: 2, quantity: 3 }
 };
 
-function getPrecision(symbol) {
+// 动态获取的精度缓存
+let precisionCache = {};
+
+async function fetchPrecision(symbol, client) {
+  // 先返回缓存
+  if (precisionCache[symbol]) {
+    return precisionCache[symbol];
+  }
+
+  // 尝试从API获取
+  try {
+    const exchangeInfo = await client.futuresExchangeInfo();
+    const info = exchangeInfo.symbols.find(s => s.symbol === symbol);
+    if (info) {
+      precisionCache[symbol] = {
+        price: parseInt(info.pricePrecision),
+        quantity: parseInt(info.quantityPrecision)
+      };
+      console.log(`获取精度 ${symbol}:`, precisionCache[symbol]);
+      return precisionCache[symbol];
+    }
+  } catch (e) {
+    console.error('获取精度失败:', e.message);
+  }
+
+  // 返回默认值
   return SYMBOL_PRECISION[symbol] || { price: 2, quantity: 3 };
+}
+
+function getPrecision(symbol) {
+  // 同步版本返回缓存或默认值
+  return precisionCache[symbol] || SYMBOL_PRECISION[symbol] || { price: 2, quantity: 3 };
 }
 
 class BinanceAPI {
@@ -35,15 +65,25 @@ class BinanceAPI {
         this.apiSecret = config.apiSecret;
       }
     }
-    
+
     // 初始化币安客户端
     this.client = Binance({
       apiKey: this.apiKey,
       apiSecret: this.apiSecret,
       futures: true  // 使用合约API
     });
+
+    // 启动时预获取精度 [改进9]
+    this.initPrecisionCache().catch(e => console.error('精度缓存初始化失败:', e.message));
   }
-  
+
+  async initPrecisionCache() {
+    const symbols = ['BTCUSDT', 'SOLUSDT', 'ETHUSDT', 'BNBUSDT', 'XRPUSDT', 'ADAUSDT', 'DOGEUSDT', 'MATICUSDT'];
+    for (const symbol of symbols) {
+      await fetchPrecision(symbol, this.client);
+    }
+  }
+
   /**
    * 标准化交易对名称
    */
@@ -54,7 +94,7 @@ class BinanceAPI {
     }
     return symbol.toUpperCase();
   }
-  
+
   /**
    * 下单
    * @param {string} symbol - 交易对（如'SOLUSDT'）
@@ -66,21 +106,21 @@ class BinanceAPI {
   async placeOrder(symbol, side, quantity, price = null, type = 'LIMIT') {
     try {
       symbol = this.normalizeSymbol(symbol);
-      
+
       const order = {
         symbol: symbol,
         side: side.toUpperCase(),
         type: type,
         quantity: quantity.toString()
       };
-      
+
       if (type === 'LIMIT') {
         order.price = price.toString();
         order.timeInForce = 'GTC';  // Good til canceled
       }
-      
+
       const result = await this.client.futuresOrder(order);
-      
+
       return {
         success: true,
         orderId: result.orderId,
@@ -90,7 +130,7 @@ class BinanceAPI {
         quantity: result.origQty,
         status: result.status
       };
-      
+
     } catch (error) {
       return {
         success: false,
@@ -98,34 +138,48 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 市价单
    */
   async marketOrder(symbol, side, quantity) {
-    // 转换side参数：long -> BUY, short -> SELL
-    const binanceSide = side.toLowerCase() === 'long' ? 'BUY' : 'SELL';
+    const normalizedSide = String(side || '').toLowerCase();
+    let binanceSide = null;
+
+    if (normalizedSide === 'long' || normalizedSide === 'buy') {
+      binanceSide = 'BUY';
+    } else if (normalizedSide === 'short' || normalizedSide === 'sell') {
+      binanceSide = 'SELL';
+    }
+
+    if (!binanceSide) {
+      return {
+        success: false,
+        error: `Unsupported market side: ${side}`,
+      };
+    }
+
     return this.placeOrder(symbol, binanceSide, quantity, null, 'MARKET');
   }
-  
+
   /**
    * 取消订单
    */
   async cancelOrder(symbol, orderId) {
     try {
       symbol = this.normalizeSymbol(symbol);
-      
+
       const result = await this.client.futuresCancelOrder({
         symbol: symbol,
         orderId: orderId
       });
-      
+
       return {
         success: true,
         orderId: result.orderId,
         status: result.status
       };
-      
+
     } catch (error) {
       return {
         success: false,
@@ -133,31 +187,31 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 取消某币种所有挂单
    */
   async cancelAllOrders(symbol) {
     try {
       symbol = this.normalizeSymbol(symbol);
-      
+
       // 取消普通挂单
       const result = await this.client.futuresCancelAllOpenOrders({
         symbol: symbol
       });
-      
+
       // 同时取消 Algo 挂单
       try {
         await this.cancelAllAlgoOrders(symbol);
       } catch (algoErr) {
         console.error('取消Algo挂单失败:', algoErr.message);
       }
-      
+
       return {
         success: true,
         result: result
       };
-      
+
     } catch (error) {
       return {
         success: false,
@@ -165,14 +219,14 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 获取持仓
    */
   async getPositions() {
     try {
       const positions = await this.client.futuresPositionRisk();
-      
+
       // 过滤出有持仓的
       const activePositions = positions
         .filter(pos => parseFloat(pos.positionAmt) !== 0)
@@ -185,12 +239,12 @@ class BinanceAPI {
           unrealizedPnl: parseFloat(pos.unRealizedProfit),
           leverage: parseInt(pos.leverage)
         }));
-      
+
       return {
         success: true,
         positions: activePositions
       };
-      
+
     } catch (error) {
       return {
         success: false,
@@ -198,26 +252,26 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 获取余额
    */
   async getBalance() {
     try {
       const account = await this.client.futuresAccountInfo();
-      
+
       const balance = {
         total: parseFloat(account.totalWalletBalance),
         available: parseFloat(account.availableBalance),
         unrealizedPnl: parseFloat(account.totalUnrealizedProfit),
         equity: parseFloat(account.totalWalletBalance) + parseFloat(account.totalUnrealizedProfit)
       };
-      
+
       return {
         success: true,
         balance: balance
       };
-      
+
     } catch (error) {
       return {
         success: false,
@@ -225,25 +279,25 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 设置杠杆
    */
   async setLeverage(symbol, leverage) {
     try {
       symbol = this.normalizeSymbol(symbol);
-      
+
       const result = await this.client.futuresLeverage({
         symbol: symbol,
         leverage: leverage
       });
-      
+
       return {
         success: true,
         symbol: result.symbol,
         leverage: result.leverage
       };
-      
+
     } catch (error) {
       return {
         success: false,
@@ -251,24 +305,24 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 设置保证金模式
    */
   async setMarginType(symbol, marginType = 'CROSSED') {
     try {
       symbol = this.normalizeSymbol(symbol);
-      
+
       const result = await this.client.futuresMarginType({
         symbol: symbol,
         marginType: marginType  // CROSSED 或 ISOLATED
       });
-      
+
       return {
         success: true,
         result: result
       };
-      
+
     } catch (error) {
       // 如果已经是该模式，会报错，但不影响
       if (error.message.includes('No need to change')) {
@@ -283,7 +337,7 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 设置持仓模式
    * @param {boolean} dualSide - true=双向持仓, false=单向持仓
@@ -293,13 +347,13 @@ class BinanceAPI {
       const result = await this.client.futuresPositionModeChange({
         dualSidePosition: dualSide ? 'true' : 'false'
       });
-      
+
       return {
         success: true,
         dualSide: dualSide,
         result: result
       };
-      
+
     } catch (error) {
       // 如果已经是该模式，会报错，但不影响
       if (error.message.includes('No need to change')) {
@@ -314,7 +368,7 @@ class BinanceAPI {
       };
     }
   }
-  
+
   /**
    * 获取当前价格
    */
@@ -456,16 +510,16 @@ class BinanceAPI {
   async getCurrentPrice(symbol) {
     try {
       symbol = this.normalizeSymbol(symbol);
-      
+
       const ticker = await this.client.futuresPrices();
       const price = parseFloat(ticker[symbol]);
-      
+
       return {
         success: true,
         symbol: symbol,
         price: price
       };
-      
+
     } catch (error) {
       return {
         success: false,
@@ -481,13 +535,13 @@ module.exports = BinanceAPI;
 // CLI测试
 if (require.main === module) {
   const api = new BinanceAPI();
-  
+
   const command = process.argv[2];
-  
+
   (async () => {
     try {
       let result;
-      
+
       if (command === 'balance') {
         result = await api.getBalance();
       } else if (command === 'positions') {
@@ -508,9 +562,9 @@ if (require.main === module) {
       } else {
         result = { error: 'Unknown command. Usage: balance|positions|price|leverage|order' };
       }
-      
+
       console.log(JSON.stringify(result, null, 2));
-      
+
     } catch (error) {
       console.error('Error:', error.message);
       process.exit(1);

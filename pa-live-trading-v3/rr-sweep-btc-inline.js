@@ -27,10 +27,8 @@ const STRATEGY_CONFIG = {
 };
 
 // 加载一次K线数据
-const klinesBTC = getKlinesFromCache('BTCUSDT', '1h', 180);
-console.log(`BTC 1h: ${klinesBTC.length} 根K线`);
-console.log('BTC RR扫描 | 180天 | 5x杠杆');
-console.log('='.repeat(80));
+let klinesBTC;
+console.log('开始加载K线数据...');
 
 function runOne(rr) {
   const config = { ...STRATEGY_CONFIG, leverage, takerFee, rrRatio: rr };
@@ -75,19 +73,26 @@ function runOne(rr) {
   return { rr, total: wins + losses, wins, losses, ret, maxDD, maxDDFrom, maxDDTo, maxConsLoss, ratio, balance };
 }
 
-const results = [];
-for (let rr = 1.0; rr <= 2.05; rr += 0.1) {
-  rr = Math.round(rr * 10) / 10;
-  const r = runOne(rr);
-  results.push(r);
-  const flag = r.ret === Math.max(...results.map(x => x.ret)) ? ' ⭐' : '';
-  console.log(`RR ${rr.toFixed(1)} | ${r.total}次 | 胜率${(r.wins/r.total*100).toFixed(1)}% (${r.wins}胜${r.losses}负) | 收益${r.ret>=0?'+':''}${r.ret.toFixed(1)}% | 回撤${r.maxDD.toFixed(1)}% ($${r.maxDDFrom.toFixed(0)}→$${r.maxDDTo.toFixed(0)}) | 连亏${r.maxConsLoss} | 收益/回撤${r.ratio.toFixed(2)}${flag}`);
-}
+(async () => {
+  klinesBTC = await getKlinesFromCache('BTCUSDT', '1h', 180);
+  console.log(`BTC 1h: ${klinesBTC.length} 根K线`);
+  console.log('BTC RR扫描 | 180天 | 5x杠杆');
+  console.log('='.repeat(80));
 
-console.log('\n' + '='.repeat(80));
-const best = results.reduce((a, b) => a.ret > b.ret ? a : b);
-const safest = results.reduce((a, b) => a.maxDD < b.maxDD ? a : b);
-const bestRatio = results.reduce((a, b) => a.ratio > b.ratio ? a : b);
-console.log(`最高收益: RR ${best.rr.toFixed(1)} | +${best.ret.toFixed(1)}% | 回撤${best.maxDD.toFixed(1)}% | $${best.balance.toFixed(2)}`);
-console.log(`最低回撤: RR ${safest.rr.toFixed(1)} | +${safest.ret.toFixed(1)}% | 回撤${safest.maxDD.toFixed(1)}%`);
-console.log(`最佳收益/回撤: RR ${bestRatio.rr.toFixed(1)} | +${bestRatio.ret.toFixed(1)}% | 回撤${bestRatio.maxDD.toFixed(1)}% | 比值${bestRatio.ratio.toFixed(2)}`);
+  const results = [];
+  for (let rr = 1.0; rr <= 2.05; rr += 0.1) {
+    rr = Math.round(rr * 10) / 10;
+    const r = runOne(rr);
+    results.push(r);
+    const flag = r.ret === Math.max(...results.map(x => x.ret)) ? ' ⭐' : '';
+    console.log(`RR ${rr.toFixed(1)} | ${r.total}次 | 胜率${(r.wins/r.total*100).toFixed(1)}% (${r.wins}胜${r.losses}负) | 收益${r.ret>=0?'+':''}${r.ret.toFixed(1)}% | 回撤${r.maxDD.toFixed(1)}% ($${r.maxDDFrom.toFixed(0)}→$${r.maxDDTo.toFixed(0)}) | 连亏${r.maxConsLoss} | 收益/回撤${r.ratio.toFixed(2)}${flag}`);
+  }
+
+  console.log('\n' + '='.repeat(80));
+  const best = results.reduce((a, b) => a.ret > b.ret ? a : b);
+  const safest = results.reduce((a, b) => a.maxDD < b.maxDD ? a : b);
+  const bestRatio = results.reduce((a, b) => a.ratio > b.ratio ? a : b);
+  console.log(`最高收益: RR ${best.rr.toFixed(1)} | +${best.ret.toFixed(1)}% | 回撤${best.maxDD.toFixed(1)}% | $${best.balance.toFixed(2)}`);
+  console.log(`最低回撤: RR ${safest.rr.toFixed(1)} | +${safest.ret.toFixed(1)}% | 回撤${safest.maxDD.toFixed(1)}%`);
+  console.log(`最佳收益/回撤: RR ${bestRatio.rr.toFixed(1)} | +${bestRatio.ret.toFixed(1)}% | 回撤${bestRatio.maxDD.toFixed(1)}% | 比值${bestRatio.ratio.toFixed(2)}`);
+})();

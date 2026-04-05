@@ -1,7 +1,7 @@
 {
   "name": "pa-live-trading-v3-dual",
   "version": "3.0.0",
-  "description": "PA Live Trading V3 - 双币种自动交易系统（SOL 1h + BTC 1h）",
+  "description": "PA Live Trading V3 dual-asset trading toolkit",
   "main": "live-trading-core-dual.js",
   "scripts": {
     "start:sim": "./start-dual-sim.sh",
@@ -10,7 +10,18 @@
     "stop:real": "./stop-real.sh",
     "monitor": "node monitor.js",
     "backtest": "node backtest-dual.js",
-    "test:api": "node test-api.js"
+    "test:api": "node test-api.js",
+    "test:market-data": "node --test test/phase1-market-data.test.js test/phase1-real-cache.test.js",
+    "test:parity:backtest": "node parity-check.js --suite backtest --report-file ../../phase1-parity-backtest-report.json",
+    "test:parity:sim": "node parity-check.js --suite simulation --report-file ../../phase1-parity-simulation-report.json",
+    "test:phase1": "node ../../kline-cache.js import-legacy && node --test test/phase1-market-data.test.js test/phase1-real-cache.test.js && node parity-check.js --suite all --report-file ../../phase1-parity-report.json",
+    "compare:original:simple": "node strategy-version-compare.js --compare-set original-current --mode simple",
+    "compare:original:medium": "node strategy-version-compare.js --compare-set original-current --mode medium",
+    "compare:baseline:simple": "node strategy-version-compare.js --compare-set baseline-current --mode simple --strict",
+    "compare:baseline:medium": "node strategy-version-compare.js --compare-set baseline-current --mode medium --strict",
+    "compare:baseline:full": "node strategy-version-compare.js --compare-set baseline-current --mode full --strict",
+    "test:trading-functions:round3": "node --test test/trading-functions-round3.test.js test/compare-mode-presets.test.js",
+    "perf:round3:simple": "node optimization-compare.js --mode simple --json-report ../../performance-optimization-round3-simple-report.json --md-report ../../performance-optimization-round3-simple-report.md --progress-file ../../performance-optimization-round3-simple-progress.ndjson"
   },
   "keywords": [
     "trading",
@@ -20,10 +31,11 @@
     "price-action",
     "dual-asset"
   ],
-  "author": "大富小姐姐 🎀",
+  "author": "Codex",
   "license": "MIT",
   "dependencies": {
-    "binance-api-node": "^0.12.5"
+    "binance-api-node": "^0.12.5",
+    "sqlite3": "^5.1.7"
   },
   "engines": {
     "node": ">=18.0.0"

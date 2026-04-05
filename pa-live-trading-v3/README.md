@@ -1,52 +1,50 @@
-# PA Live Trading V3 - 双币种自动交易系统
+# PA Live Trading V3 - BTC 自动交易系统
 
-基于最优回测策略的实盘交易系统，支持SOL 1h + BTC 1h双币种同时交易。
+基于 Price Action 的 BTC 1h 合约自动交易系统，支持模拟和实盘双模式。
 
 ## 特性
 
-- ✅ 双币种模式（SOL 1h + BTC 1h）
-- ✅ 智能资金分配（无重叠100%，有重叠50%）
-- ✅ 增强密集区识别（动态强度评分）
-- ✅ BTC使用BOS（有BOS 4%，无BOS 2%）
-- ✅ SOL不使用BOS（固定2%）
-- ✅ Binance API集成（开仓/平仓/止盈止损）
+- ✅ **BTC 1h** 合约交易
+- ✅ 增强密集区识别（动态强度评分 + 供需区/历史位置增强）
+- ✅ BOS 动态仓位（有BOS时风险加倍）
+- ✅ RR 1.3 止盈止损（回测最优盈亏比）
+- ✅ Binance API 集成（开仓/平仓/止盈止损）
 - ✅ 双模式支持（模拟/实盘）
 - ✅ 状态持久化（崩溃恢复）
-- ✅ 时间对齐机制（K线完成 + 15s延迟）
-- ✅ 监控系统（每日统计报告）
+- ✅ K线缓存自愈（数据不足自动补齐）
+- ✅ 每日自动回测报告
+- ✅ 完整风控系统（熔断、回撤检测、单日亏损检测）
 
-## 回测结果
+## 最新回测结果
 
-**配置：** 初始资金$100，5倍杠杆，180天
+**配置：** BTC 1h · RR 1.3 · 5x杠杆 · 180天 · 初始资金 $100
 
-**结果：**
-- 交易次数：57次
-- 胜率：66.67%（38胜 19负）
-- 总收益：+320.43%
-- 净收益：+252.42%（扣除手续费）
-- 最终资金：$420.43
+| 指标 | 值 |
+|------|-----|
+| 总交易次数 | 34 |
+| 胜率 | 70.6%（24胜/10负） |
+| 总收益率 | +427.4% |
+| 最终资金 | $527.44 |
+| 最大回撤 | 32.2% |
+| 最大连续亏损 | 4次 |
+| 手续费支出 | $41.02 |
+| 收益/回撤比 | 13.27 |
 
-**各币种表现：**
-- SOL 1h: 31次，61.29%胜率
-- BTC 1h: 26次，73.08%胜率
+**BOS 分析：**
 
-**资金分配：**
-- 全仓开单：52次（91.2%）
-- 半仓开单：5次（8.8%）
+| 类型 | 次数 | 胜率 |
+|------|------|------|
+| 有BOS | 5次 | 100.0% |
+| 无BOS | 29次 | 65.5% |
 
 ## 安装
 
 ```bash
-# 1. 解压skill
-tar -xzf pa-live-trading-v3-dual.tar.gz
-cd pa-live-trading-v3-dual
-
-# 2. 安装依赖
+# 安装依赖
 npm install
 
-# 3. 配置Binance API（实盘模式）
-# 编辑 config-real.js，填入API Key和Secret
-# 或使用vault/binance-api.json
+# 配置 Binance API（实盘模式）
+# 编辑 config-real.js，或使用 vault/binance-api.json
 ```
 
 ## 配置
@@ -59,14 +57,22 @@ module.exports = {
   name: 'PA Live Trading V3 - Simulation',
   
   strategies: [
-    { symbol: 'SOLUSDT', interval: '1h', name: 'SOL 1h' },
     { symbol: 'BTCUSDT', interval: '1h', name: 'BTC 1h' }
   ],
   
   initialBalance: 100,
   leverage: 5,
+  rrRatio: 1.3,           // 盈亏比
+  takerFee: 0.0005,
   
-  // 无需Binance API
+  // 风险控制
+  riskControl: {
+    dailyMaxLossPct: 10,   // 单日最大亏损 10%
+    maxDrawdownPct: 40,   // 总回撤熔断 40%
+    maxSingleLossPct: 15,  // 单笔最大亏损 15%（跳空检测）
+  },
+  
+  // 无需 Binance API
 };
 ```
 
@@ -78,18 +84,21 @@ module.exports = {
   name: 'PA Live Trading V3 - Real',
   
   strategies: [
-    { symbol: 'SOLUSDT', interval: '1h', name: 'SOL 1h' },
     { symbol: 'BTCUSDT', interval: '1h', name: 'BTC 1h' }
   ],
   
   initialBalance: 50,
   leverage: 5,
+  rrRatio: 1.3,
+  takerFee: 0.0005,
   
   binance: {
     apiKey: 'YOUR_API_KEY',
     apiSecret: 'YOUR_API_SECRET',
     testnet: false
-  }
+  },
+  
+  riskControl: { ... }
 };
 ```
 
@@ -110,192 +119,176 @@ module.exports = {
 ### 停止系统
 
 ```bash
-./stop-sim.sh   # 停止模拟模式
-./stop-real.sh  # 停止实盘模式
+pkill -f live-trading-core-dual
 ```
 
-### 查看状态
+### 查看日志
 
 ```bash
-# 查看日志
-tail -f data-sim/live-trading.log
-tail -f data-real/live-trading.log
+# 实时日志
+tail -f data-simulation/trading.log
 
 # 查看状态
-cat data-sim/live-state.json | jq
-cat data-real/live-state.json | jq
+cat data-simulation/live-state.json | python3 -m json.tool
 
-# 查看通知
-tail -f data-sim/notification.txt
-tail -f data-real/notification.txt
+# 查看通知记录
+cat data-simulation/notification.txt | tail -20
 ```
 
-### 监控报告
+### 回测
 
 ```bash
-# 每日监控报告
-node monitor.js
+# BTC 180天回测
+node backtest-runner.js --btc-only --days 180
+
+# 带详细统计
+node backtest-runner.js --btc-only --days 180 --drawdown
+
+# RR 盈亏比扫描
+node rr-sweep-btc-inline.js
 ```
 
 ## 策略说明
 
-### 信号生成
+### 入场条件
 
-**做多信号：**
-1. 趋势向上
-2. 价格触及支撑带
-3. 出现反弹（当前K线收盘价 > 前一根K线收盘价）
-4. 止损位：支撑带下沿
-5. 止盈位：1比1（盈利=风险）
+**做多（Long）：**
+1. 趋势向上（最近3个高低点逐步抬高）
+2. 价格触及支撑密集区（`zone.low ≤ 当前价 ≤ zone.high`）
+3. 价格反弹（当前收盘价 > 前一根收盘价）
+4. 止损距离在 1%~10% 之间
+5. 无持仓
 
-**做空信号：**
-1. 趋势向下
-2. 价格触及阻力带
-3. 出现回落（当前K线收盘价 < 前一根K线收盘价）
-4. 止损位：阻力带上沿
-5. 止盈位：1比1（盈利=风险）
+**做空（Short）：**
+1. 趋势向下（最近3个高低点逐步降低）
+2. 价格触及阻力密集区
+3. 价格回落（当前收盘价 < 前一根收盘价）
+4. 止损距离在 1%~10% 之间
+5. 无持仓
 
-### 风险管理
+### 密集区识别
 
-**BTC：**
-- 有BOS：4%风险
-- 无BOS：2%风险
+密集区 = 过去40根K线中，价格在某个区间内晃悠 ≥5根，区间宽度 < 5%。
 
-**SOL：**
-- 固定2%风险（不使用BOS）
+**增强条件：**
+- 供需区：密集区后出现 ≥2% 的大K线（+5强度）
+- 历史位置：曾在历史位置出现 ≥2次（+3强度）
+- 多次触及：被触及 ≥3次
 
-### 资金分配
+### 动态风险管理
 
-**智能分配：**
-- 无持仓重叠：全仓开单（100%）
-- 有持仓重叠：1:1分配（各50%）
+| 盈利状态 | 无BOS风险 | 有BOS风险 |
+|----------|-----------|-----------|
+| 0%~10% | 5% | 10% |
+| 10%~20% | 6% | 12% |
+| 20%~30% | 7% | 14% |
+| 30%~40% | 8% | 16% |
+| 40%~50% | 9% | 18% |
+| 50%+ | 10%（锁定） | 20% |
 
-**示例：**
-1. SOL信号 → 100%资金开仓
-2. BTC信号（SOL持仓中）→ SOL调整为50%，BTC开50%
-3. SOL平仓 → BTC保持50%（不调整）
-4. 下一个信号 → 100%资金开仓
-
-## Binance API
-
-### 最小订单要求
-
-- 最小订单金额：$10（名义价值，不含杠杆）
-- 价格精度：1位小数（toFixed(1)）
-- 数量精度：3位小数（toFixed(3)）
-
-### API功能
-
-- ✅ getCurrentPrice - 获取当前价格
-- ✅ getBalance - 获取账户余额
-- ✅ getPositions - 获取持仓信息
-- ✅ setLeverage - 设置杠杆
-- ✅ marketOrder - 市价开仓/平仓
-- ✅ setStopLossTakeProfit - 设置止盈止损
+- **BOS（Break of Structure）**：价格突破前高/前低，且幅度 ≥ 0.5%，收盘确认
+- 有BOS时风险翻倍，上限 20%
+- 盈利 ≥50% 时底线锁定为 10%
 
 ### 止盈止损
 
-**订单类型：**
-- 止损：STOP_MARKET
-- 止盈：TAKE_PROFIT_MARKET
+- **止损**：开仓时同步设置 STOP_MARKET
+- **止盈**：开仓时同步设置 TAKE_PROFIT_MARKET
+- 触发后由 Binance 自动执行，无需引擎干预
 
-**字段名：**
-- 条件单使用 `algoId`，不是 `orderId`
+## 风控系统
 
-**自动平仓：**
-- closePosition: "true"
+| 检查项 | 触发条件 | 动作 |
+|--------|---------|------|
+| 单日亏损 | 当日亏损 ≥10% | 熔断，本轮不开仓 |
+| 总回撤 | (峰值-当前)/峰值 ≥40% | 熔断 |
+| 单笔异常亏损 | 单笔亏损 ≥15% | 告警（可能是跳空） |
+| 连续API失败 | ≥5次连续失败 | 熔断 |
+| 自检失败 | 同一操作连续失败3次 | 熔断+诊断 |
+
+**熔断解除：**
+- 自动冷却 60 分钟后恢复（自检熔断）
+- 手动解除：创建 `data-{mode}/reset-circuit-breaker` 文件
+
+## K线数据
+
+K线数据存储在 `../../.kline-cache/`（workspace 根目录）：
+
+- `BTCUSDT_1h_100d.json` — 100天数据（引擎日常使用）
+- `BTCUSDT_1h_360d.json` — 360天数据（回测使用）
+
+**缓存自愈机制：**
+- `getKlinesFromCache` 在数据不足时自动触发增量更新或全量拉取
+- 定时任务每6小时自动更新（北京时间 02:00/08:00/14:00/20:00）
+- 每日回测前也会先检查并补齐缓存
 
 ## 文件结构
 
 ```
-pa-live-trading-v3-dual/
-├── live-trading-core-dual.js    # 双币种交易核心
-├── config-simulation.js         # 模拟模式配置
-├── config-real.js               # 实盘模式配置
-├── binance-api.js               # Binance API封装
-├── monitor.js                   # 监控系统
-├── start-dual-sim.sh            # 启动模拟模式
-├── start-dual-real.sh           # 启动实盘模式
-├── stop-sim.sh                  # 停止模拟模式
-├── stop-real.sh                 # 停止实盘模式
-├── status-all.sh                # 查看状态
-├── backtest.js                  # 单币种回测
-├── backtest-dual.js             # 双币种回测
-├── test-api.js                  # API测试
-├── test-real-trade.js           # 真实交易测试
-├── test-sl-tp.js                # 止盈止损测试
-├── close-position.js            # 平仓脚本
-├── PA-Live-Trading-V3-开发总结.md  # 开发总结
-├── README.md                    # 本文件
-├── package.json                 # 依赖配置
-└── data-sim/                    # 模拟模式数据
-    └── data-real/               # 实盘模式数据
+pa-live-trading-v3/
+├── live-trading-core-dual.js   # 交易核心（实盘/模拟共用）
+├── trading-engine.js            # 交易引擎（不含IO）
+├── trading-functions.js         # 策略函数（密集区/BOS/信号）
+├── backtest-runner.js          # 回测运行器
+├── rr-sweep-btc-inline.js      # RR盈亏比扫描
+├── trade-stats.js             # 交易统计
+├── alert-system.js            # 告警系统
+├── binance-api.js             # Binance API封装
+├── config-simulation.js       # 模拟模式配置
+├── config-real.js             # 实盘模式配置
+├── SKILL.md                   # AgentSkill 描述
+├── README.md                  # 本文件
+└── data-simulation/           # 模拟模式数据
+    ├── live-state.json         # 持仓状态
+    ├── risk-state.json         # 风控状态
+    ├── trading.log             # 交易日志
+    └── notification.txt        # 通知记录
 ```
 
 ## 常见问题
 
-### 1. 订单失败："Invalid side"
+### 1. 一直不开单
 
-**原因：** side参数错误
+**原因：** K线缓存过期（超过24小时），`getKlinesFromCache` 返回空数组。
 
-**解决：** 已修复，自动转换 long→BUY, short→SELL
+**解决：** 运行 `node ../../kline-cache.js fetch BTCUSDT 1h 100` 手动刷新缓存。
 
-### 2. 订单失败："Order's notional must be no smaller than 100"
+### 2. 订单失败："notional must be no smaller than..."
 
-**原因：** 订单金额太小
+**原因：** 订单名义价值低于币安最低要求。
 
-**解决：** 确保订单金额≥$10（实际测试确认）
+**解决：** 已配置 `MIN_NOTIONAL_MAP`，BTC最低 $105，低于此值会自动调整。
 
-### 3. 订单失败："Precision is over the maximum"
+### 3. 止盈止损设置失败
 
-**原因：** 价格精度错误
+**原因：** 可能是网络问题或API限流。
 
-**解决：** 已修复，使用toFixed(1)
+**解决：** 引擎有3次重试机制，失败后会熔断并告警。
 
-### 4. 止盈止损订单ID为undefined
+### 4. 熔断后如何恢复？
 
-**原因：** 条件单使用algoId字段
-
-**解决：** 已修复，优先使用algoId
-
-### 5. 保证金不足
-
-**原因：** 实际需要的保证金比理论值高
-
-**解决：** 预留足够的余额（建议≥$50）
-
-## 安全提示
-
-1. **测试优先：** 先在模拟模式测试，确认无误后再启动实盘
-2. **小额开始：** 实盘建议从小额开始（$50-100）
-3. **监控告警：** 定期查看监控报告，及时发现异常
-4. **备份数据：** 定期备份live-state.json
-5. **API安全：** 不要泄露API Key和Secret
+**方式一：** 60分钟后自动冷却恢复（自检熔断）
+**方式二：** `touch data-{mode}/reset-circuit-breaker` 手动解除
 
 ## 开发文档
 
-详细的开发过程、问题与解决方案，请参考：
-- `PA-Live-Trading-V3-开发总结.md`
+- `SKILL.md` — AgentSkill 描述和调用方式
+- `PA-Live-Trading-V3-开发总结.md` — 开发历程和架构设计
+- `FIXES_P0.md` / `FIXES_P1.md` — 问题修复记录
 
 ## 版本历史
 
+### v3.x (2026-04)
+- ✅ RR 1.3（回测最优）
+- ✅ K线缓存自愈机制
+- ✅ 每日自动回测报告
+- ✅ 动态风险模型（5%~20%）
+
 ### v3.0.0 (2026-02-25)
-- ✅ 双币种模式（SOL 1h + BTC 1h）
-- ✅ 智能资金分配
-- ✅ 增强密集区识别
-- ✅ BOS动态仓位
-- ✅ Binance API集成
+- ✅ 双币种模式（SOL + BTC）
+- ✅ Binance API 集成
 - ✅ 止盈止损功能
-- ✅ 完整测试验证
-
-## 许可
-
-MIT License
-
-## 作者
-
-大富小姐姐 🎀
 
 ---
 
-**风险提示：** 加密货币交易存在高风险，请谨慎操作。本系统仅供学习和研究使用，不构成投资建议。
+**风险提示：** 加密货币合约交易存在高风险，请谨慎操作。本系统仅供学习和研究使用，不构成投资建议。

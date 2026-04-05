@@ -1,44 +1,85 @@
 /**
- * PA Live Trading V3 - 共享策略函数模块
+ * PA Live Trading V3 - 鍏变韩绛栫暐鍑芥暟妯″潡
  * 
- * 所有策略函数接收 config 参数，不依赖全局 CONFIG。
- * config 需包含: rapidMoveThreshold, historicalLookback, touchTolerance,
+ * 鎵€鏈夌瓥鐣ュ嚱鏁版帴鏀?config 鍙傛暟锛屼笉渚濊禆鍏ㄥ眬 CONFIG銆? * config 闇€鍖呭惈: rapidMoveThreshold, historicalLookback, touchTolerance,
  *                bosLookback, minBreakAmount, requireCloseConfirm,
  *                riskWithBOS, riskWithoutBOS
  */
 
-// ==================== 密集区识别（增强版） ====================
+// ==================== 瀵嗛泦鍖鸿瘑鍒紙澧炲己鐗堬級 ====================
 
-function findConsolidationZones(klines, lookback = 40, minKlines = 5) {
+function mergeConsolidationZones(zones) {
+  const merged = [];
+
+  for (let zoneIndex = 0; zoneIndex < zones.length; zoneIndex += 1) {
+    const zone = zones[zoneIndex];
+    let existingIndex = -1;
+
+    for (let mergedIndex = 0; mergedIndex < merged.length; mergedIndex += 1) {
+      const existing = merged[mergedIndex];
+      if (
+        Math.abs(existing.mid - zone.mid) / existing.mid < 0.02 &&
+        Math.abs(existing.index - zone.index) < 20
+      ) {
+        existingIndex = mergedIndex;
+        break;
+      }
+    }
+
+    if (existingIndex === -1) {
+      merged.push(zone);
+    } else if (zone.klinesCount > merged[existingIndex].klinesCount) {
+      merged[existingIndex] = zone;
+    }
+  }
+
+  return merged;
+}
+
+function findConsolidationZonesOptimized(klines, lookback = 40, minKlines = 5) {
   const zones = [];
-  
-  for (let i = lookback; i < klines.length; i++) {
-    const slice = klines.slice(i - lookback, i);
-    
+
+  for (let endIndex = lookback; endIndex < klines.length; endIndex += 1) {
+    const startIndex = endIndex - lookback;
+    let windowHigh = -Infinity;
+    let windowLow = Infinity;
+
+    for (let index = startIndex; index < endIndex; index += 1) {
+      const kline = klines[index];
+      if (kline.high > windowHigh) {
+        windowHigh = kline.high;
+      }
+      if (kline.low < windowLow) {
+        windowLow = kline.low;
+      }
+    }
+
+    const mid = (windowHigh + windowLow) / 2;
+
     for (let rangePercent = 0.01; rangePercent <= 0.05; rangePercent += 0.005) {
-      const high = Math.max(...slice.map(k => k.high));
-      const low = Math.min(...slice.map(k => k.low));
-      const mid = (high + low) / 2;
       const targetRange = mid * rangePercent;
-      
       let klinesInRange = 0;
       let rangeHigh = 0;
       let rangeLow = Infinity;
-      
-      for (const k of slice) {
-        if (Math.abs(k.close - mid) < targetRange || Math.abs(k.open - mid) < targetRange) {
-          klinesInRange++;
-          rangeHigh = Math.max(rangeHigh, k.high);
-          rangeLow = Math.min(rangeLow, k.low);
+
+      for (let index = startIndex; index < endIndex; index += 1) {
+        const kline = klines[index];
+        if (Math.abs(kline.close - mid) < targetRange || Math.abs(kline.open - mid) < targetRange) {
+          klinesInRange += 1;
+          if (kline.high > rangeHigh) {
+            rangeHigh = kline.high;
+          }
+          if (kline.low < rangeLow) {
+            rangeLow = kline.low;
+          }
         }
       }
-      
+
       if (klinesInRange >= minKlines) {
         const actualRange = (rangeHigh - rangeLow) / rangeLow;
-        
         if (actualRange < 0.05) {
           zones.push({
-            index: i,
+            index: endIndex,
             high: rangeHigh,
             low: rangeLow,
             mid: (rangeHigh + rangeLow) / 2,
@@ -51,65 +92,78 @@ function findConsolidationZones(klines, lookback = 40, minKlines = 5) {
       }
     }
   }
-  
-  const merged = [];
-  for (const zone of zones) {
-    const existing = merged.find(z => 
-      Math.abs(z.mid - zone.mid) / z.mid < 0.02 && 
-      Math.abs(z.index - zone.index) < 20
-    );
-    
-    if (!existing) {
-      merged.push(zone);
-    } else if (zone.klinesCount > existing.klinesCount) {
-      merged[merged.indexOf(existing)] = zone;
+
+  return mergeConsolidationZones(zones);
+}
+
+const findConsolidationZones = findConsolidationZonesOptimized;
+const historicalZoneContextCache = new WeakMap();
+
+function getHistoricalZoneContext(klines, zone, zoneIndex, config) {
+  const signature = [
+    klines.length,
+    zoneIndex,
+    config.historicalLookback,
+    config.touchTolerance,
+    zone.low,
+    zone.high,
+  ].join('|');
+
+  const cached = historicalZoneContextCache.get(zone);
+  if (cached && cached.signature === signature) {
+    return cached.value;
+  }
+
+  const lookbackStart = Math.max(0, zoneIndex - config.historicalLookback);
+  let touches = 0;
+  let historicalLowMatches = 0;
+  let historicalHighMatches = 0;
+
+  for (let index = lookbackStart; index < zoneIndex; index += 1) {
+    const kline = klines[index];
+
+    if (Math.abs(kline.low - zone.low) / zone.low < config.touchTolerance) {
+      historicalLowMatches += 1;
+    }
+
+    if (Math.abs(kline.high - zone.high) / zone.high < config.touchTolerance) {
+      historicalHighMatches += 1;
+    }
+
+    if (kline.low <= zone.high && kline.high >= zone.low) {
+      touches += 1;
     }
   }
-  
-  return merged;
+
+  const value = {
+    touches,
+    isHistoricalLevel: historicalLowMatches >= 2 || historicalHighMatches >= 2,
+  };
+
+  historicalZoneContextCache.set(zone, { signature, value });
+  return value;
 }
 
 function checkRapidMove(klines, zone, config) {
-  const afterZone = klines.slice(zone.index, Math.min(zone.index + 10, klines.length));
-  
-  for (const k of afterZone) {
-    const bodySize = Math.abs(k.close - k.open) / k.open;
+  const endIndex = Math.min(zone.index + 10, klines.length);
+
+  for (let index = zone.index; index < endIndex; index += 1) {
+    const kline = klines[index];
+    const bodySize = Math.abs(kline.close - kline.open) / kline.open;
     if (bodySize >= config.rapidMoveThreshold) {
       return true;
     }
   }
-  
+
   return false;
 }
 
 function checkHistoricalLevel(klines, zone, zoneIndex, config) {
-  const lookbackStart = Math.max(0, zoneIndex - config.historicalLookback);
-  const historical = klines.slice(lookbackStart, zoneIndex);
-  
-  const isHistoricalLow = historical.filter(k => 
-    Math.abs(k.low - zone.low) / zone.low < config.touchTolerance
-  ).length >= 2;
-  
-  const isHistoricalHigh = historical.filter(k => 
-    Math.abs(k.high - zone.high) / zone.high < config.touchTolerance
-  ).length >= 2;
-  
-  return isHistoricalLow || isHistoricalHigh;
+  return getHistoricalZoneContext(klines, zone, zoneIndex, config).isHistoricalLevel;
 }
 
 function countTouches(klines, zone, zoneIndex, config) {
-  const lookbackStart = Math.max(0, zoneIndex - config.historicalLookback);
-  const historical = klines.slice(lookbackStart, zoneIndex);
-  
-  let touches = 0;
-  
-  for (const k of historical) {
-    if (k.low <= zone.high && k.high >= zone.low) {
-      touches++;
-    }
-  }
-  
-  return touches;
+  return getHistoricalZoneContext(klines, zone, zoneIndex, config).touches;
 }
 
 function enhanceConsolidationZones(klines, zones, config) {
@@ -122,19 +176,19 @@ function enhanceConsolidationZones(klines, zones, config) {
     const hasRapidMove = checkRapidMove(klines, zone, config);
     if (hasRapidMove) {
       strength += 5;
-      features.push('供需区');
+      features.push('rapid-move-zone');
     }
     
     const isHistoricalLevel = checkHistoricalLevel(klines, zone, zone.index, config);
     if (isHistoricalLevel) {
       strength += 3;
-      features.push('历史位置');
+      features.push('historical-level');
     }
     
     const touches = countTouches(klines, zone, zone.index, config);
     strength += touches;
     if (touches >= 3) {
-      features.push(`${touches}次触及`);
+      features.push(`${touches} touches`);
     }
     
     enhanced.push({
@@ -148,7 +202,9 @@ function enhanceConsolidationZones(klines, zones, config) {
   return enhanced;
 }
 
-// ==================== BOS检测 ====================
+const enhanceConsolidationZonesOptimized = enhanceConsolidationZones;
+
+// ==================== BOS妫€娴?====================
 
 function findPreviousHigh(klines, lookback = 20) {
   if (klines.length < lookback) return null;
@@ -248,7 +304,7 @@ function detectBOS(klines, trend, config) {
   return { broken: false };
 }
 
-// ==================== 趋势判断 ====================
+// ==================== 瓒嬪娍鍒ゆ柇 ====================
 
 function getTrendAdvanced(klines, lookback = 40) {
   if (klines.length < lookback) return 'neutral';
@@ -300,7 +356,7 @@ function getTrendAdvanced(klines, lookback = 40) {
   return 'neutral';
 }
 
-// ==================== 支撑/阻力查找 ====================
+// ==================== 鏀拺/闃诲姏鏌ユ壘 ====================
 
 function findSupportZone(klines, consolidationZones) {
   const currentPrice = klines[klines.length - 1].close;
@@ -342,14 +398,13 @@ function findResistanceZone(klines, consolidationZones) {
   return bestZone;
 }
 
-// ==================== 生成信号 ====================
+// ==================== 鐢熸垚淇″彿 ====================
 
 /**
- * generateSignal - 生成交易信号
- * @param {Array} klines - K线数据
- * @param {string} interval - 'sol_1h' 或 'btc_1h' 等，sol_1h 时跳过 BOS
- * @param {object} config - 策略配置
- * @returns {object|null} 信号对象或 null
+ * generateSignal - 鐢熸垚浜ゆ槗淇″彿
+ * @param {Array} klines - K绾挎暟鎹? * @param {string} interval - 'sol_1h' 鎴?'btc_1h' 绛夛紝sol_1h 鏃惰烦杩?BOS
+ * @param {object} config - 绛栫暐閰嶇疆
+ * @returns {object|null} 淇″彿瀵硅薄鎴?null
  */
 function generateSignal(klines, interval, config) {
   if (klines.length < 100) return null;
@@ -365,7 +420,7 @@ function generateSignal(klines, interval, config) {
   const supportZone = findSupportZone(klines, consolidationZones);
   const resistanceZone = findResistanceZone(klines, consolidationZones);
   
-  // 做多信号
+  // 鍋氬淇″彿
   if (trend === 'up' && supportZone) {
     const inZone = currentKline.low <= supportZone.high && currentKline.low >= supportZone.low;
     const bouncing = currentKline.close > prevKline.close;
@@ -376,7 +431,7 @@ function generateSignal(klines, interval, config) {
       const priceRisk = (currentPrice - stopLoss) / currentPrice;
       
       if (priceRisk > 0.01 && priceRisk < 0.10) {
-        // SOL 不使用 BOS，固定 riskWithoutBOS；BTC 使用 BOS 动态风险
+        // SOL 涓嶄娇鐢?BOS锛屽浐瀹?riskWithoutBOS锛汢TC 浣跨敤 BOS 鍔ㄦ€侀闄?
         let hasBOS = false;
         let riskPerTrade = config.riskWithoutBOS;
         if (interval !== 'sol_1h') {
@@ -403,7 +458,7 @@ function generateSignal(klines, interval, config) {
     }
   }
   
-  // 做空信号
+  // 鍋氱┖淇″彿
   if (trend === 'down' && resistanceZone) {
     const inZone = currentKline.high >= resistanceZone.low && currentKline.high <= resistanceZone.high;
     const falling = currentKline.close < prevKline.close;
@@ -414,7 +469,7 @@ function generateSignal(klines, interval, config) {
       const priceRisk = (stopLoss - currentPrice) / currentPrice;
       
       if (priceRisk > 0.01 && priceRisk < 0.10) {
-        // SOL 不使用 BOS，固定 riskWithoutBOS；BTC 使用 BOS 动态风险
+        // SOL 涓嶄娇鐢?BOS锛屽浐瀹?riskWithoutBOS锛汢TC 浣跨敤 BOS 鍔ㄦ€侀闄?
         let hasBOS = false;
         let riskPerTrade = config.riskWithoutBOS;
         if (interval !== 'sol_1h') {
@@ -444,11 +499,13 @@ function generateSignal(klines, interval, config) {
   return null;
 }
 
-// ==================== 导出 ====================
+// ==================== 瀵煎嚭 ====================
 
 module.exports = {
   findConsolidationZones,
+  findConsolidationZonesOptimized,
   enhanceConsolidationZones,
+  enhanceConsolidationZonesOptimized,
   checkRapidMove,
   checkHistoricalLevel,
   countTouches,

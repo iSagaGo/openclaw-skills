@@ -9,7 +9,7 @@ module.exports = {
   ],
   initialBalance: 100,
   leverage: 5, // 5倍杠杆
-  rrRatio: 1.4, // 盈亏比（稳健选择：76%胜率+回撤25.4%）
+  rrRatio: 1.3, // 盈亏比（回测最优：胜率71%、收益/回撤13.26）
   
   // 策略配置
   riskWithBOS: 0.04,      // 有BOS：4%风险
