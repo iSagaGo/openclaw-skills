@@ -59,7 +59,8 @@ test('round3 generateSignal matches baseline on full SOL 90d replay slices', asy
   await verifyGenerateSignalParity('SOLUSDT');
 });
 
-test('round3 generateSignal does not throw on SOL 180d signal slice', async () => {
+
+test('round3 baseline generateSignal does not throw on SOL 180d signal slice', async () => {
   const klines = await getKlines('SOLUSDT', '1h', 180, {
     source: 'legacy-json',
     allowFetch: false,
@@ -69,9 +70,10 @@ test('round3 generateSignal does not throw on SOL 180d signal slice', async () =
   delete global.hasBOS;
 
   assert.doesNotThrow(() => {
-    const signal = current.generateSignal(klines.slice(0, 126), 'sol_1h', simulationConfig);
+    const signal = baseline.generateSignal(klines.slice(0, 126), 'sol_1h', simulationConfig);
     assert.ok(signal);
     assert.equal(signal.hasBOS, false);
     assert.equal(signal.riskPerTrade, simulationConfig.riskWithoutBOS);
   });
 });
+

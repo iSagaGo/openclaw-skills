@@ -1,4 +1,4 @@
-const { DEFAULT_FETCH_SYMBOLS, getSelectedSource } = require('./common');
+const { DEFAULT_FETCH_SYMBOLS, assertSqliteOnlySource, getSelectedSource } = require('./common');
 const { fetchAllKlines } = require('./http-client');
 const { getKlinesFromLegacy, listLegacyEntries, updateLegacyCache } = require('./legacy-source');
 const { getKlinesFromSqlite, importLegacyJson, listSqliteEntries, updateSqliteCache, verifySource } = require('./sqlite-source');
@@ -77,6 +77,7 @@ async function runCli(argv = process.argv.slice(2)) {
   const command = args[0];
 
   if (command === 'fetch') {
+    assertSqliteOnlySource(options, 'kline-cache fetch');
     const symbol = args[1] || 'BTCUSDT';
     const interval = args[2] || '1h';
     const days = parseInt(args[3] || '360', 10);
@@ -86,6 +87,7 @@ async function runCli(argv = process.argv.slice(2)) {
   }
 
   if (command === 'fetch-all') {
+    assertSqliteOnlySource(options, 'kline-cache fetch-all');
     const interval = args[1] || '1h';
     const days = parseInt(args[2] || '360', 10);
     const results = await syncUniverse(DEFAULT_FETCH_SYMBOLS, [interval], days, options);
@@ -114,21 +116,22 @@ async function runCli(argv = process.argv.slice(2)) {
   }
 
   if (command === 'list') {
+    assertSqliteOnlySource(options, 'kline-cache list');
     const result = await listEntries(options);
     console.log(JSON.stringify(result, null, 2));
     return;
   }
 
   console.log('Usage:');
-  console.log('  node kline-cache.js fetch <symbol> <interval> <days> [--source legacy-json|sqlite]  # default source: sqlite');
-  console.log('  node kline-cache.js fetch-all [interval] [days] [--source legacy-json|sqlite]  # default source: sqlite');
+  console.log('  node kline-cache.js fetch <symbol> <interval> <days>  # sqlite-only');
+  console.log('  node kline-cache.js fetch-all [interval] [days]  # sqlite-only');
   console.log('  node kline-cache.js import-legacy [--db path] [--legacy-dir path]');
   console.log('  node kline-cache.js verify-source <symbol> <interval> <days> [--db path] [--legacy-dir path]');
-  console.log('  node kline-cache.js list [--source legacy-json|sqlite]  # default source: sqlite');
+  console.log('  node kline-cache.js list  # sqlite-only');
   console.log('');
   console.log('Fetch behavior:');
   console.log('  default data source: sqlite');
-  console.log('  rollback source: set KLINE_DATA_SOURCE=legacy-json');
+  console.log('  legacy-json is only kept for import-legacy / verify-source / parity-check');
   console.log('  refill mode default: race (direct + http://127.0.0.1:8800)');
   console.log('  if both refill paths fail, the error log will include both direct and proxy reasons');
   console.log('  optional: set KLINE_PROXY_MODE=direct-first|proxy-first|race');

@@ -10,7 +10,7 @@ const { compareReplayResults } = require('./parity-check');
 const { runRound3BaselineReplay } = require('./round3-baseline-replay');
 const { runBacktest } = require('./backtest-runner');
 const { getKlines } = require('./market-data');
-const { DEFAULT_SOURCE } = require('./market-data/common');
+const { DEFAULT_DB_PATH, DEFAULT_SOURCE, SQLITE_ONLY_HINT, assertSqliteOnlySource } = require('./market-data/common');
 const round3Baseline = require('./trading-functions.round3.baseline');
 const tradingFunctions = require('./trading-functions');
 const { clearOptimizedCaches } = require('./signal-template-cache.optimized');
@@ -36,7 +36,7 @@ function parseArgs(argv) {
 
   return {
     mode: readValue('--mode', 'simple'),
-    source: readValue('--source', DEFAULT_SOURCE),
+    source: readValue('--source', process.env.KLINE_DATA_SOURCE || DEFAULT_SOURCE),
     legacyDir: readValue('--legacy-dir', ''),
     dbPath: readValue('--db-path', ''),
     jsonReport: readValue('--json-report', defaultReportPath(readValue('--mode', 'simple'), 'json')),
@@ -48,11 +48,42 @@ function parseArgs(argv) {
   };
 }
 
+const OPTIMIZATION_HINT = `${SQLITE_ONLY_HINT} 如需做 legacy-json vs sqlite 对比，请改用 parity-check。`;
+
+function validateSqliteOnlyOptions(options = {}, context = 'optimization-compare') {
+  try {
+    assertSqliteOnlySource(options, context);
+  } catch (error) {
+    throw new Error(`${error.message} 如需做 legacy-json vs sqlite 对比，请改用 parity-check。`);
+  }
+
+  if (options.legacyDir) {
+    throw new Error(`[${context}] 不支持参数 --legacy-dir。${OPTIMIZATION_HINT}`);
+  }
+
+  return {
+    ...options,
+    source: DEFAULT_SOURCE,
+    legacyDir: '',
+    dbPath: options.dbPath || '',
+  };
+}
+
+
+function printUsage() {
+  console.log('Usage:');
+  console.log('  node optimization-compare.js [--mode simple|medium|full] [--source sqlite] [--db-path path] [--jobs N] [--no-parallel]');
+  console.log('');
+  console.log('Notes:');
+  console.log('  default and only runtime source: sqlite');
+  console.log('  legacy-json is not supported here; use parity-check for legacy-json vs sqlite comparisons');
+  console.log('  --legacy-dir is kept only for compatibility and will error if provided');
+}
+
 function createSerializableOptions(options) {
   return {
     mode: options.mode,
     source: options.source,
-    legacyDir: options.legacyDir,
     dbPath: options.dbPath,
     now: options.now,
   };
@@ -71,7 +102,6 @@ async function runBaseline(definition, options) {
     days: definition.days,
     rrRatio: definition.rrRatio,
     source: options.source,
-    legacyDir: options.legacyDir || undefined,
     dbPath: options.dbPath || undefined,
     allowFetch: false,
     silent: true,
@@ -83,7 +113,6 @@ async function runOptimized(definition, options) {
   return runBacktest(definition.rrRatio, definition.strategies, {
     days: definition.days,
     source: options.source,
-    legacyDir: options.legacyDir || undefined,
     dbPath: options.dbPath || undefined,
     allowFetch: false,
     silent: true,
@@ -135,7 +164,6 @@ async function benchmarkEnhanceConsolidationZones(mode, options) {
     for (const days of preset.windows) {
       const klines = await getKlines(symbol, '1h', days, {
         source: options.source,
-        legacyDir: options.legacyDir || undefined,
         dbPath: options.dbPath || undefined,
         allowFetch: false,
         silent: true,
@@ -306,7 +334,7 @@ function buildMarkdownReport(output) {
   lines.push(`- Generated at: ${output.generatedAt}`);
   lines.push(`- Mode: ${output.mode}`);
   lines.push(`- Source: ${output.source}`);
-  lines.push(`- Legacy dir: ${output.legacyDir || '(default)'}`);
+  lines.push(`- DB path: ${output.dbPath || DEFAULT_DB_PATH}`);
   lines.push(`- Jobs: ${output.jobs}`);
   lines.push(`- All passed: ${output.allPassed ? 'yes' : 'no'}`);
   lines.push('');
@@ -355,7 +383,8 @@ async function runWorker() {
       if (!message || message.type !== 'optimization-suite') {
         throw new Error('Unsupported worker payload');
       }
-      const result = await executeSuiteBundle(message.bundle.definitions, message.options || {});
+      const options = validateSqliteOnlyOptions(message.options || {}, 'optimization-compare worker');
+      const result = await executeSuiteBundle(message.bundle.definitions, options);
       process.send({ bundleId: message.bundle.bundleId, ...result });
     } catch (error) {
       console.error('[optimization-compare worker] error:', error.message);
@@ -365,12 +394,17 @@ async function runWorker() {
 }
 
 async function main(argv = process.argv.slice(2)) {
+  if (argv.includes('--help')) {
+    printUsage();
+    return;
+  }
+
   if (argv.includes('--worker')) {
     await runWorker();
     return;
   }
 
-  const options = parseArgs(argv);
+  const options = validateSqliteOnlyOptions(parseArgs(argv));
   if (options.progressFile && fs.existsSync(options.progressFile)) {
     fs.unlinkSync(options.progressFile);
   }
@@ -388,7 +422,7 @@ async function main(argv = process.argv.slice(2)) {
     generatedAt: new Date().toISOString(),
     mode: options.mode,
     source: options.source,
-    legacyDir: options.legacyDir,
+    dbPath: options.dbPath || DEFAULT_DB_PATH,
     jobs: normalizeJobs({ jobs: options.jobs, noParallel: options.noParallel }),
     now: options.now,
     representativeCase,
@@ -420,7 +454,9 @@ module.exports = {
   executeSuiteBundle,
   main,
   parseArgs,
+  printUsage,
   runSuite,
+  validateSqliteOnlyOptions,
 };
 
 if (require.main === module) {
@@ -429,4 +465,6 @@ if (require.main === module) {
     process.exit(1);
   });
 }
+
+
 

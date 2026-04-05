@@ -6,6 +6,7 @@ const DEFAULT_DB_PATH = path.join(ROOT_DIR, 'market-data.sqlite');
 const DEFAULT_SOURCE = 'sqlite';
 const SUPPORTED_INTERVALS = new Set(['1h']);
 const DEFAULT_FETCH_SYMBOLS = ['BTCUSDT', 'SOLUSDT'];
+const SQLITE_ONLY_HINT = '主链路仅支持 sqlite；legacy-json 仅用于 import-legacy、verify-source、parity-check';
 
 function ensureSupportedInterval(interval) {
   if (!SUPPORTED_INTERVALS.has(interval)) {
@@ -62,6 +63,14 @@ function dedupeAndSortKlines(klines) {
 
 function getSelectedSource(options = {}) {
   return options.source || process.env.KLINE_DATA_SOURCE || DEFAULT_SOURCE;
+}
+
+function assertSqliteOnlySource(options = {}, context = '主链路') {
+  const source = getSelectedSource(options);
+  if (source !== DEFAULT_SOURCE) {
+    throw new Error(`[${context}] 不支持数据源 ${source}。${SQLITE_ONLY_HINT}`);
+  }
+  return DEFAULT_SOURCE;
 }
 
 function getLegacyCacheDir(options = {}) {
@@ -132,7 +141,9 @@ module.exports = {
   DEFAULT_DB_PATH,
   DEFAULT_FETCH_SYMBOLS,
   DEFAULT_SOURCE,
+  SQLITE_ONLY_HINT,
   SUPPORTED_INTERVALS,
+  assertSqliteOnlySource,
   compareKlineSets,
   dedupeAndSortKlines,
   ensureSupportedInterval,

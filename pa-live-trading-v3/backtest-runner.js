@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const simulationConfig = require('./config-simulation');
+const { assertSqliteOnlySource } = require('./market-data/common');
 const { calcDrawdown, runReplayOptimized } = require('./strategy-replay.optimized');
 const { getStrategies, parseArgs, printReport } = require('./backtest-runner.baseline');
 
@@ -42,6 +43,7 @@ async function runSweep(strategies, options = {}) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
+  assertSqliteOnlySource(options, 'backtest-runner');
   const strategies = getStrategies(options);
 
   console.log(`Backtest | ${strategies.map((strategy) => strategy.name).join(' + ')} | ${options.days}d | ${simulationConfig.leverage}x` + (options.rrSweep ? '' : ` | RR ${options.rrRatio}`));
@@ -59,6 +61,7 @@ async function main(argv = process.argv.slice(2)) {
 module.exports = {
   calcDrawdown,
   getStrategies,
+  main,
   parseArgs,
   printReport,
   runBacktest,
@@ -71,3 +74,4 @@ if (require.main === module) {
     process.exit(1);
   });
 }
+

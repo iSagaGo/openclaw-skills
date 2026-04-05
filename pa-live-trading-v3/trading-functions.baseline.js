@@ -1,12 +1,12 @@
-﻿/**
- * PA Live Trading V3 - 鍏变韩绛栫暐鍑芥暟妯″潡
+/**
+ * PA Live Trading V3 - 共享策略函数模块
  * 
- * 鎵€鏈夌瓥鐣ュ嚱鏁版帴鏀?config 鍙傛暟锛屼笉渚濊禆鍏ㄥ眬 CONFIG銆? * config 闇€鍖呭惈: rapidMoveThreshold, historicalLookback, touchTolerance,
+ * 所有策略函数接�?config 参数，不依赖全局 CONFIG�? * config 需包含: rapidMoveThreshold, historicalLookback, touchTolerance,
  *                bosLookback, minBreakAmount, requireCloseConfirm,
  *                riskWithBOS, riskWithoutBOS
  */
 
-// ==================== 瀵嗛泦鍖鸿瘑鍒紙澧炲己鐗堬級 ====================
+// ==================== 密集区识别（增强版） ====================
 
 function findConsolidationZones(klines, lookback = 40, minKlines = 5) {
   const zones = [];
@@ -147,7 +147,7 @@ function enhanceConsolidationZones(klines, zones, config) {
   return enhanced;
 }
 
-// ==================== BOS妫€娴?====================
+// ==================== BOS检�?====================
 
 function findPreviousHigh(klines, lookback = 20) {
   if (klines.length < lookback) return null;
@@ -247,7 +247,7 @@ function detectBOS(klines, trend, config) {
   return { broken: false };
 }
 
-// ==================== 瓒嬪娍鍒ゆ柇 ====================
+// ==================== 趋势判断 ====================
 
 function getTrendAdvanced(klines, lookback = 40) {
   if (klines.length < lookback) return 'neutral';
@@ -299,7 +299,7 @@ function getTrendAdvanced(klines, lookback = 40) {
   return 'neutral';
 }
 
-// ==================== 鏀拺/闃诲姏鏌ユ壘 ====================
+// ==================== 支撑/阻力查找 ====================
 
 function findSupportZone(klines, consolidationZones) {
   const currentPrice = klines[klines.length - 1].close;
@@ -341,13 +341,13 @@ function findResistanceZone(klines, consolidationZones) {
   return bestZone;
 }
 
-// ==================== 鐢熸垚淇″彿 ====================
+// ==================== 生成信号 ====================
 
 /**
- * generateSignal - 鐢熸垚浜ゆ槗淇″彿
- * @param {Array} klines - K绾挎暟鎹? * @param {string} interval - 'sol_1h' 鎴?'btc_1h' 绛夛紝sol_1h 鏃惰烦杩?BOS
- * @param {object} config - 绛栫暐閰嶇疆
- * @returns {object|null} 淇″彿瀵硅薄鎴?null
+ * generateSignal - 生成交易信号
+ * @param {Array} klines - K线数�? * @param {string} interval - 'sol_1h' �?'btc_1h' 等，sol_1h 时跳�?BOS
+ * @param {object} config - 策略配置
+ * @returns {object|null} 信号对象�?null
  */
 function generateSignal(klines, interval, config) {
   if (klines.length < 100) return null;
@@ -363,7 +363,7 @@ function generateSignal(klines, interval, config) {
   const supportZone = findSupportZone(klines, consolidationZones);
   const resistanceZone = findResistanceZone(klines, consolidationZones);
   
-  // 鍋氬淇″彿
+  // 做多信号
   if (trend === 'up' && supportZone) {
     const inZone = currentKline.low <= supportZone.high && currentKline.low >= supportZone.low;
     const bouncing = currentKline.close > prevKline.close;
@@ -374,7 +374,8 @@ function generateSignal(klines, interval, config) {
       const priceRisk = (currentPrice - stopLoss) / currentPrice;
       
       if (priceRisk > 0.01 && priceRisk < 0.10) {
-        // SOL 涓嶄娇鐢?BOS锛屽浐瀹?riskWithoutBOS锛汢TC 浣跨敤 BOS 鍔ㄦ€侀闄?        let hasBOS = false;
+        // SOL does not use BOS; BTC uses BOS.
+        let hasBOS = false;
         let riskPerTrade = config.riskWithoutBOS;
         if (interval !== 'sol_1h') {
           const bos = detectBOS(klines, 'up', config);
@@ -400,7 +401,7 @@ function generateSignal(klines, interval, config) {
     }
   }
   
-  // 鍋氱┖淇″彿
+  // 做空信号
   if (trend === 'down' && resistanceZone) {
     const inZone = currentKline.high >= resistanceZone.low && currentKline.high <= resistanceZone.high;
     const falling = currentKline.close < prevKline.close;
@@ -411,7 +412,8 @@ function generateSignal(klines, interval, config) {
       const priceRisk = (stopLoss - currentPrice) / currentPrice;
       
       if (priceRisk > 0.01 && priceRisk < 0.10) {
-        // SOL 涓嶄娇鐢?BOS锛屽浐瀹?riskWithoutBOS锛汢TC 浣跨敤 BOS 鍔ㄦ€侀闄?        let hasBOS = false;
+        // SOL does not use BOS; BTC uses BOS.
+        let hasBOS = false;
         let riskPerTrade = config.riskWithoutBOS;
         if (interval !== 'sol_1h') {
           const bos = detectBOS(klines, 'down', config);
@@ -440,7 +442,7 @@ function generateSignal(klines, interval, config) {
   return null;
 }
 
-// ==================== 瀵煎嚭 ====================
+// ==================== 导出 ====================
 
 module.exports = {
   findConsolidationZones,
@@ -456,5 +458,6 @@ module.exports = {
   findResistanceZone,
   generateSignal
 };
+
 
 

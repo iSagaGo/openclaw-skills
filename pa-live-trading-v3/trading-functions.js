@@ -1,13 +1,3 @@
-/**
- * PA Live Trading V3 - 鍏变韩绛栫暐鍑芥暟妯″潡
- * 
- * 鎵€鏈夌瓥鐣ュ嚱鏁版帴鏀?config 鍙傛暟锛屼笉渚濊禆鍏ㄥ眬 CONFIG銆? * config 闇€鍖呭惈: rapidMoveThreshold, historicalLookback, touchTolerance,
- *                bosLookback, minBreakAmount, requireCloseConfirm,
- *                riskWithBOS, riskWithoutBOS
- */
-
-// ==================== 瀵嗛泦鍖鸿瘑鍒紙澧炲己鐗堬級 ====================
-
 function mergeConsolidationZones(zones) {
   const merged = [];
 
@@ -85,7 +75,7 @@ function findConsolidationZonesOptimized(klines, lookback = 40, minKlines = 5) {
             mid: (rangeHigh + rangeLow) / 2,
             range: actualRange,
             klinesCount: klinesInRange,
-            strength: klinesInRange
+            strength: klinesInRange,
           });
           break;
         }
@@ -168,213 +158,261 @@ function countTouches(klines, zone, zoneIndex, config) {
 
 function enhanceConsolidationZones(klines, zones, config) {
   const enhanced = [];
-  
+
   for (const zone of zones) {
     let strength = zone.klinesCount;
     const features = [];
-    
-    const hasRapidMove = checkRapidMove(klines, zone, config);
-    if (hasRapidMove) {
+
+    if (checkRapidMove(klines, zone, config)) {
       strength += 5;
       features.push('rapid-move-zone');
     }
-    
-    const isHistoricalLevel = checkHistoricalLevel(klines, zone, zone.index, config);
-    if (isHistoricalLevel) {
+
+    if (checkHistoricalLevel(klines, zone, zone.index, config)) {
       strength += 3;
       features.push('historical-level');
     }
-    
+
     const touches = countTouches(klines, zone, zone.index, config);
     strength += touches;
     if (touches >= 3) {
       features.push(`${touches} touches`);
     }
-    
+
     enhanced.push({
       ...zone,
-      strength: strength,
-      features: features,
-      originalStrength: zone.klinesCount
+      strength,
+      features,
+      originalStrength: zone.klinesCount,
     });
   }
-  
+
   return enhanced;
 }
 
 const enhanceConsolidationZonesOptimized = enhanceConsolidationZones;
 
-// ==================== BOS妫€娴?====================
+function isLocalHighAt(klines, index) {
+  return (
+    index >= 3 &&
+    index + 3 < klines.length &&
+    klines[index].high > klines[index - 1].high &&
+    klines[index].high > klines[index - 2].high &&
+    klines[index].high > klines[index - 3].high &&
+    klines[index].high > klines[index + 1].high &&
+    klines[index].high > klines[index + 2].high &&
+    klines[index].high > klines[index + 3].high
+  );
+}
 
-function findPreviousHigh(klines, lookback = 20) {
-  if (klines.length < lookback) return null;
-  
-  const recent = klines.slice(-lookback);
+function isLocalLowAt(klines, index) {
+  return (
+    index >= 3 &&
+    index + 3 < klines.length &&
+    klines[index].low < klines[index - 1].low &&
+    klines[index].low < klines[index - 2].low &&
+    klines[index].low < klines[index - 3].low &&
+    klines[index].low < klines[index + 1].low &&
+    klines[index].low < klines[index + 2].low &&
+    klines[index].low < klines[index + 3].low
+  );
+}
+
+function findPreviousHighAtIndex(klines, currentIndex, lookback = 20) {
+  if (currentIndex + 1 < lookback) {
+    return null;
+  }
+
+  const startIndex = currentIndex + 1 - lookback;
   let highestIndex = -1;
   let highestValue = -Infinity;
-  
-  for (let i = 3; i < recent.length - 3; i++) {
-    const k = recent[i];
-    
-    const isLocalHigh = 
-      k.high > recent[i-1].high &&
-      k.high > recent[i-2].high &&
-      k.high > recent[i-3].high &&
-      k.high > recent[i+1].high &&
-      k.high > recent[i+2].high &&
-      k.high > recent[i+3].high;
-    
-    if (isLocalHigh && k.high > highestValue) {
-      highestValue = k.high;
-      highestIndex = i;
+
+  for (let index = startIndex + 3; index <= currentIndex - 3; index += 1) {
+    if (isLocalHighAt(klines, index) && klines[index].high > highestValue) {
+      highestValue = klines[index].high;
+      highestIndex = index;
     }
   }
-  
-  if (highestIndex === -1) return null;
-  
-  return { price: highestValue, index: highestIndex };
+
+  if (highestIndex === -1) {
+    return null;
+  }
+
+  return {
+    price: highestValue,
+    index: highestIndex - startIndex,
+  };
+}
+
+function findPreviousLowAtIndex(klines, currentIndex, lookback = 20) {
+  if (currentIndex + 1 < lookback) {
+    return null;
+  }
+
+  const startIndex = currentIndex + 1 - lookback;
+  let lowestIndex = -1;
+  let lowestValue = Infinity;
+
+  for (let index = startIndex + 3; index <= currentIndex - 3; index += 1) {
+    if (isLocalLowAt(klines, index) && klines[index].low < lowestValue) {
+      lowestValue = klines[index].low;
+      lowestIndex = index;
+    }
+  }
+
+  if (lowestIndex === -1) {
+    return null;
+  }
+
+  return {
+    price: lowestValue,
+    index: lowestIndex - startIndex,
+  };
+}
+
+function findPreviousHigh(klines, lookback = 20) {
+  return findPreviousHighAtIndex(klines, klines.length - 1, lookback);
 }
 
 function findPreviousLow(klines, lookback = 20) {
-  if (klines.length < lookback) return null;
-  
-  const recent = klines.slice(-lookback);
-  let lowestIndex = -1;
-  let lowestValue = Infinity;
-  
-  for (let i = 3; i < recent.length - 3; i++) {
-    const k = recent[i];
-    
-    const isLocalLow = 
-      k.low < recent[i-1].low &&
-      k.low < recent[i-2].low &&
-      k.low < recent[i-3].low &&
-      k.low < recent[i+1].low &&
-      k.low < recent[i+2].low &&
-      k.low < recent[i+3].low;
-    
-    if (isLocalLow && k.low < lowestValue) {
-      lowestValue = k.low;
-      lowestIndex = i;
+  return findPreviousLowAtIndex(klines, klines.length - 1, lookback);
+}
+
+function getTrendAdvancedAtIndex(klines, currentIndex, lookback = 40) {
+  if (currentIndex + 1 < lookback) {
+    return 'neutral';
+  }
+
+  const startIndex = currentIndex + 1 - lookback;
+  const highs = [];
+  const lows = [];
+
+  for (let index = startIndex + 3; index <= currentIndex - 3; index += 1) {
+    if (isLocalHighAt(klines, index)) {
+      highs.push({ index: index - startIndex, value: klines[index].high });
+    }
+    if (isLocalLowAt(klines, index)) {
+      lows.push({ index: index - startIndex, value: klines[index].low });
     }
   }
-  
-  if (lowestIndex === -1) return null;
-  
-  return { price: lowestValue, index: lowestIndex };
+
+  if (highs.length < 3 || lows.length < 3) {
+    return 'neutral';
+  }
+
+  const recentLows = lows.slice(-3);
+  const recentHighs = highs.slice(-3);
+
+  const lowsRising = recentLows[2].value > recentLows[1].value && recentLows[1].value > recentLows[0].value;
+  const highsRising = recentHighs[2].value > recentHighs[1].value && recentHighs[1].value > recentHighs[0].value;
+  if (lowsRising && highsRising) {
+    return 'up';
+  }
+
+  const lowsFalling = recentLows[2].value < recentLows[1].value && recentLows[1].value < recentLows[0].value;
+  const highsFalling = recentHighs[2].value < recentHighs[1].value && recentHighs[1].value < recentHighs[0].value;
+  if (lowsFalling && highsFalling) {
+    return 'down';
+  }
+
+  return 'neutral';
+}
+
+function getTrendAdvanced(klines, lookback = 40) {
+  return getTrendAdvancedAtIndex(klines, klines.length - 1, lookback);
 }
 
 function detectBOS(klines, trend, config) {
   const currentKline = klines[klines.length - 1];
-  
+
   if (trend === 'up') {
     const prevHigh = findPreviousHigh(klines, config.bosLookback);
-    
     if (prevHigh && currentKline.high > prevHigh.price) {
       const breakAmount = (currentKline.high - prevHigh.price) / prevHigh.price;
-      
       if (config.requireCloseConfirm && currentKline.close <= prevHigh.price) {
         return { broken: false };
       }
-      
       if (breakAmount < config.minBreakAmount) {
         return { broken: false };
       }
-      
       return { type: 'bullish', broken: true };
     }
   } else if (trend === 'down') {
     const prevLow = findPreviousLow(klines, config.bosLookback);
-    
     if (prevLow && currentKline.low < prevLow.price) {
       const breakAmount = (prevLow.price - currentKline.low) / prevLow.price;
-      
       if (config.requireCloseConfirm && currentKline.close >= prevLow.price) {
         return { broken: false };
       }
-      
       if (breakAmount < config.minBreakAmount) {
         return { broken: false };
       }
-      
       return { type: 'bearish', broken: true };
     }
   }
-  
+
   return { broken: false };
 }
 
-// ==================== 瓒嬪娍鍒ゆ柇 ====================
+function buildTrendBosContext(klines, config) {
+  const length = klines.length;
+  const trendAtIndex = new Array(length).fill('neutral');
+  const prevHighAtIndex = new Array(length).fill(null);
+  const prevLowAtIndex = new Array(length).fill(null);
+  const bullishBosAtIndex = new Array(length).fill(false);
+  const bearishBosAtIndex = new Array(length).fill(false);
 
-function getTrendAdvanced(klines, lookback = 40) {
-  if (klines.length < lookback) return 'neutral';
-  
-  const recent = klines.slice(-lookback);
-  let highs = [];
-  let lows = [];
-  
-  for (let i = 3; i < recent.length - 3; i++) {
-    if (recent[i].high > recent[i-1].high && 
-        recent[i].high > recent[i-2].high &&
-        recent[i].high > recent[i-3].high &&
-        recent[i].high > recent[i+1].high && 
-        recent[i].high > recent[i+2].high &&
-        recent[i].high > recent[i+3].high) {
-      highs.push({ index: i, value: recent[i].high });
+  for (let index = 0; index < length; index += 1) {
+    const trend = getTrendAdvancedAtIndex(klines, index);
+    trendAtIndex[index] = trend;
+
+    const prevHigh = findPreviousHighAtIndex(klines, index, config.bosLookback);
+    const prevLow = findPreviousLowAtIndex(klines, index, config.bosLookback);
+    prevHighAtIndex[index] = prevHigh;
+    prevLowAtIndex[index] = prevLow;
+
+    const currentKline = klines[index];
+
+    if (trend === 'up' && prevHigh && currentKline.high > prevHigh.price) {
+      const breakAmount = (currentKline.high - prevHigh.price) / prevHigh.price;
+      if ((!config.requireCloseConfirm || currentKline.close > prevHigh.price) && breakAmount >= config.minBreakAmount) {
+        bullishBosAtIndex[index] = true;
+      }
     }
-    if (recent[i].low < recent[i-1].low && 
-        recent[i].low < recent[i-2].low &&
-        recent[i].low < recent[i-3].low &&
-        recent[i].low < recent[i+1].low && 
-        recent[i].low < recent[i+2].low &&
-        recent[i].low < recent[i+3].low) {
-      lows.push({ index: i, value: recent[i].low });
+
+    if (trend === 'down' && prevLow && currentKline.low < prevLow.price) {
+      const breakAmount = (prevLow.price - currentKline.low) / prevLow.price;
+      if ((!config.requireCloseConfirm || currentKline.close < prevLow.price) && breakAmount >= config.minBreakAmount) {
+        bearishBosAtIndex[index] = true;
+      }
     }
   }
-  
-  if (highs.length < 3 || lows.length < 3) return 'neutral';
-  
-  const recentLows = lows.slice(-3);
-  const recentHighs = highs.slice(-3);
-  
-  if (recentLows.length >= 3 && recentHighs.length >= 3) {
-    const lowsRising = recentLows[2].value > recentLows[1].value && 
-                       recentLows[1].value > recentLows[0].value;
-    const highsRising = recentHighs[2].value > recentHighs[1].value && 
-                        recentHighs[1].value > recentHighs[0].value;
-    
-    if (lowsRising && highsRising) return 'up';
-    
-    const lowsFalling = recentLows[2].value < recentLows[1].value && 
-                        recentLows[1].value < recentLows[0].value;
-    const highsFalling = recentHighs[2].value < recentHighs[1].value && 
-                         recentHighs[1].value < recentHighs[0].value;
-    
-    if (lowsFalling && highsFalling) return 'down';
-  }
-  
-  return 'neutral';
+
+  return {
+    trendAtIndex,
+    prevHighAtIndex,
+    prevLowAtIndex,
+    bullishBosAtIndex,
+    bearishBosAtIndex,
+  };
 }
-
-// ==================== 鏀拺/闃诲姏鏌ユ壘 ====================
 
 function findSupportZone(klines, consolidationZones) {
   const currentPrice = klines[klines.length - 1].close;
   let bestZone = null;
   let bestScore = 0;
-  
+
   for (const zone of consolidationZones) {
     if (currentPrice >= zone.low && currentPrice <= zone.high * 1.05) {
       const distance = Math.abs(currentPrice - zone.mid) / currentPrice;
       const score = 100 - distance * 1000 + zone.strength * 2;
-      
       if (score > bestScore) {
         bestScore = score;
         bestZone = zone;
       }
     }
   }
-  
+
   return bestZone;
 }
 
@@ -382,138 +420,165 @@ function findResistanceZone(klines, consolidationZones) {
   const currentPrice = klines[klines.length - 1].close;
   let bestZone = null;
   let bestScore = 0;
-  
+
   for (const zone of consolidationZones) {
     if (currentPrice <= zone.high && currentPrice >= zone.low * 0.95) {
       const distance = Math.abs(currentPrice - zone.mid) / currentPrice;
       const score = 100 - distance * 1000 + zone.strength * 2;
-      
       if (score > bestScore) {
         bestScore = score;
         bestZone = zone;
       }
     }
   }
-  
+
   return bestZone;
 }
 
-// ==================== 鐢熸垚淇″彿 ====================
+function getContextTrend(context, currentIndex) {
+  if (!context || !context.trendAtIndex) {
+    return null;
+  }
+  return context.trendAtIndex[currentIndex] || 'neutral';
+}
 
-/**
- * generateSignal - 鐢熸垚浜ゆ槗淇″彿
- * @param {Array} klines - K绾挎暟鎹? * @param {string} interval - 'sol_1h' 鎴?'btc_1h' 绛夛紝sol_1h 鏃惰烦杩?BOS
- * @param {object} config - 绛栫暐閰嶇疆
- * @returns {object|null} 淇″彿瀵硅薄鎴?null
- */
-function generateSignal(klines, interval, config) {
-  if (klines.length < 100) return null;
-  
+function getContextBos(context, trend, currentIndex) {
+  if (!context) {
+    return null;
+  }
+  if (trend === 'up' && Array.isArray(context.bullishBosAtIndex)) {
+    return Boolean(context.bullishBosAtIndex[currentIndex]);
+  }
+  if (trend === 'down' && Array.isArray(context.bearishBosAtIndex)) {
+    return Boolean(context.bearishBosAtIndex[currentIndex]);
+  }
+  return null;
+}
+
+function generateSignalInternal(klines, interval, config, context = null, currentIndex = klines.length - 1) {
+  if (klines.length < 100 || currentIndex < 1) {
+    return null;
+  }
+
   const currentKline = klines[klines.length - 1];
   const prevKline = klines[klines.length - 2];
   const currentPrice = currentKline.close;
-  
+
   let consolidationZones = findConsolidationZones(klines);
   consolidationZones = enhanceConsolidationZones(klines, consolidationZones, config);
-  
-  const trend = getTrendAdvanced(klines);
+
+  const trend = getContextTrend(context, currentIndex) || getTrendAdvanced(klines);
   const supportZone = findSupportZone(klines, consolidationZones);
   const resistanceZone = findResistanceZone(klines, consolidationZones);
-  
-  // 鍋氬淇″彿
+
   if (trend === 'up' && supportZone) {
     const inZone = currentKline.low <= supportZone.high && currentKline.low >= supportZone.low;
     const bouncing = currentKline.close > prevKline.close;
-    
+
     if (inZone && bouncing) {
       const slBuffer = config.slBuffer || 0.0015;
       const stopLoss = supportZone.low * (1 - slBuffer);
       const priceRisk = (currentPrice - stopLoss) / currentPrice;
-      
+
       if (priceRisk > 0.01 && priceRisk < 0.10) {
-        // SOL 涓嶄娇鐢?BOS锛屽浐瀹?riskWithoutBOS锛汢TC 浣跨敤 BOS 鍔ㄦ€侀闄?
         let hasBOS = false;
         let riskPerTrade = config.riskWithoutBOS;
         if (interval !== 'sol_1h') {
-          const bos = detectBOS(klines, 'up', config);
-          hasBOS = bos.broken;
+          const precomputedBos = getContextBos(context, 'up', currentIndex);
+          if (precomputedBos == null) {
+            const bos = detectBOS(klines, 'up', config);
+            hasBOS = bos.broken;
+          } else {
+            hasBOS = precomputedBos;
+          }
           riskPerTrade = hasBOS ? config.riskWithBOS : config.riskWithoutBOS;
         }
-        
+
         const rrRatio = config.rrRatio || 1.6;
         return {
           direction: 'long',
           entry: currentPrice,
-          stopLoss: stopLoss,
-          priceRisk: priceRisk,
-          riskPerTrade: riskPerTrade,
+          stopLoss,
+          priceRisk,
+          riskPerTrade,
           takeProfit: currentPrice + (currentPrice * priceRisk * rrRatio),
           entryTime: currentKline.time || currentKline.openTime,
-          hasBOS: hasBOS,
-          interval: interval,
+          hasBOS,
+          interval,
           zoneStrength: supportZone.strength,
-          zoneFeatures: supportZone.features
+          zoneFeatures: supportZone.features,
         };
       }
     }
   }
-  
-  // 鍋氱┖淇″彿
+
   if (trend === 'down' && resistanceZone) {
     const inZone = currentKline.high >= resistanceZone.low && currentKline.high <= resistanceZone.high;
     const falling = currentKline.close < prevKline.close;
-    
+
     if (inZone && falling) {
       const slBuffer = config.slBuffer || 0.0015;
       const stopLoss = resistanceZone.high * (1 + slBuffer);
       const priceRisk = (stopLoss - currentPrice) / currentPrice;
-      
+
       if (priceRisk > 0.01 && priceRisk < 0.10) {
-        // SOL 涓嶄娇鐢?BOS锛屽浐瀹?riskWithoutBOS锛汢TC 浣跨敤 BOS 鍔ㄦ€侀闄?
         let hasBOS = false;
         let riskPerTrade = config.riskWithoutBOS;
         if (interval !== 'sol_1h') {
-          const bos = detectBOS(klines, 'down', config);
-          hasBOS = bos.broken;
+          const precomputedBos = getContextBos(context, 'down', currentIndex);
+          if (precomputedBos == null) {
+            const bos = detectBOS(klines, 'down', config);
+            hasBOS = bos.broken;
+          } else {
+            hasBOS = precomputedBos;
+          }
           riskPerTrade = hasBOS ? config.riskWithBOS : config.riskWithoutBOS;
         }
-        
+
         const rrRatio = config.rrRatio || 1.6;
         return {
           direction: 'short',
           entry: currentPrice,
-          stopLoss: stopLoss,
-          priceRisk: priceRisk,
-          riskPerTrade: riskPerTrade,
+          stopLoss,
+          priceRisk,
+          riskPerTrade,
           takeProfit: currentPrice - (currentPrice * priceRisk * rrRatio),
           entryTime: currentKline.time || currentKline.openTime,
-          hasBOS: hasBOS,
-          interval: interval,
+          hasBOS,
+          interval,
           zoneStrength: resistanceZone.strength,
-          zoneFeatures: resistanceZone.features
+          zoneFeatures: resistanceZone.features,
         };
       }
     }
   }
-  
+
   return null;
 }
 
-// ==================== 瀵煎嚭 ====================
+function generateSignal(klines, interval, config) {
+  return generateSignalInternal(klines, interval, config, null, klines.length - 1);
+}
+
+function generateSignalWithContext(klines, interval, config, context, currentIndex = klines.length - 1) {
+  return generateSignalInternal(klines, interval, config, context, currentIndex);
+}
 
 module.exports = {
-  findConsolidationZones,
-  findConsolidationZonesOptimized,
-  enhanceConsolidationZones,
-  enhanceConsolidationZonesOptimized,
-  checkRapidMove,
+  buildTrendBosContext,
   checkHistoricalLevel,
+  checkRapidMove,
   countTouches,
   detectBOS,
+  enhanceConsolidationZones,
+  enhanceConsolidationZonesOptimized,
+  findConsolidationZones,
+  findConsolidationZonesOptimized,
   findPreviousHigh,
   findPreviousLow,
-  getTrendAdvanced,
-  findSupportZone,
   findResistanceZone,
-  generateSignal
+  findSupportZone,
+  generateSignal,
+  generateSignalWithContext,
+  getTrendAdvanced,
 };

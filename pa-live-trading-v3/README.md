@@ -293,17 +293,17 @@ pa-live-trading-v3/
 
 **风险提示：** 加密货币合约交易存在高风险，请谨慎操作。本系统仅供学习和研究使用，不构成投资建议。
 
-## ����Դ�벹��
+## 数据源与补数
 
-- Ĭ����ʷ����Դ��`../../market-data.sqlite`
-- `legacy-json` ����ֻ���ڶ������ϻ���ˣ���Ҫ��ʽ���� `KLINE_DATA_SOURCE=legacy-json`
-- ��ʼ����ʱ��ϵͳ�Ტ�����ԣ�
-  - `ֱ��`
-  - `HTTP ���� http://127.0.0.1:8800`
-- ˭�ȳɹ���ʹ��˭��������
-- ���������·��ʧ�ܣ�������־��ͬʱ���أ�
+- 默认历史数据源：`../../market-data.sqlite`
+- `legacy-json` 现在只用于迁移、验收与对账：`import-legacy`、`verify-source`、`parity-check`
+- 开始补数时，系统会并发测试：
+  - `直连`
+  - `HTTP 代理 http://127.0.0.1:8800`
+- 谁先成功就使用谁继续补数
+- 如果两条链路都失败，错误日志会同时返回：
   - `direct: ...`
   - `proxy http://127.0.0.1:8800: ...`
-- ��ѡ����������
+- 可选环境变量：
   - `KLINE_PROXY_MODE=direct-first|proxy-first|race`
   - `KLINE_PROXY_URL=http://127.0.0.1:8800`

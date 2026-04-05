@@ -5,7 +5,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const marketData = require('./market-data');
-const { DEFAULT_SOURCE } = require('./market-data/common');
+const { DEFAULT_DB_PATH, DEFAULT_SOURCE, SQLITE_ONLY_HINT, assertSqliteOnlySource } = require('./market-data/common');
 const { buildStrategyCompareCases, getCompareModePreset, normalizeCompareSet } = require('./compare-mode-presets');
 const { compareReplayResults, PRICE_EPSILON, MONEY_EPSILON } = require('./parity-check');
 const { runRound3BaselineReplay } = require('./round3-baseline-replay');
@@ -15,6 +15,7 @@ const { buildBundles, normalizeJobs, runBundlesInWorkers } = require('./parallel
 const DEFAULT_ORIGINAL_ZIP = path.resolve(__dirname, '../../pa-live-trading-v3-backup-20260404.zip');
 const DEFAULT_ORIGINAL_EXTRACT_DIR = path.resolve(__dirname, '../../_compare/pa-live-trading-v3-backup-20260404');
 const DEFAULT_ORIGINAL_SKILL_DIR = path.join(DEFAULT_ORIGINAL_EXTRACT_DIR, 'skills', 'pa-live-trading-v3');
+const COMPARE_HINT = `${SQLITE_ONLY_HINT} 如需做 legacy-json vs sqlite 对比，请改用 parity-check。`;
 
 function parseArgs(argv) {
   const args = [...argv];
@@ -31,7 +32,7 @@ function parseArgs(argv) {
   return {
     compareSet,
     mode,
-    source: readValue('--source', DEFAULT_SOURCE),
+    source: readValue('--source', process.env.KLINE_DATA_SOURCE || DEFAULT_SOURCE),
     legacyDir: readValue('--legacy-dir', ''),
     dbPath: readValue('--db-path', ''),
     originalZip: readValue('--original-zip', DEFAULT_ORIGINAL_ZIP),
@@ -44,6 +45,37 @@ function parseArgs(argv) {
     jobs: jobsValue ? parseInt(jobsValue, 10) : undefined,
     now: nowValue ? Number(nowValue) : Date.now(),
   };
+}
+
+function validateSqliteOnlyOptions(options = {}, context = 'strategy-version-compare') {
+  try {
+    assertSqliteOnlySource(options, context);
+  } catch (error) {
+    throw new Error(`${error.message} 如需做 legacy-json vs sqlite 对比，请改用 parity-check。`);
+  }
+
+  if (options.legacyDir) {
+    throw new Error(`[${context}] 不支持参数 --legacy-dir。${COMPARE_HINT}`);
+  }
+
+  return {
+    ...options,
+    source: DEFAULT_SOURCE,
+    legacyDir: '',
+    dbPath: options.dbPath || '',
+  };
+}
+
+
+function printUsage() {
+  console.log('Usage:');
+  console.log('  node strategy-version-compare.js [--compare-set baseline-current|original-current|all] [--mode simple|medium|full]');
+  console.log('    [--source sqlite] [--db-path path] [--jobs N] [--no-parallel] [--strict]');
+  console.log('');
+  console.log('Notes:');
+  console.log('  default and only runtime source: sqlite');
+  console.log('  legacy-json is not supported here; use parity-check for legacy-json vs sqlite comparisons');
+  console.log('  --legacy-dir is kept only for compatibility and will error if provided');
 }
 
 function defaultReportPath(compareSet, mode, extension) {
@@ -150,7 +182,6 @@ async function runOriginalBacktest(definition, options, originalModules) {
 
   const klines = await marketData.getKlines(symbol, '1h', definition.days, {
     source: options.source,
-    legacyDir: options.legacyDir || undefined,
     dbPath: options.dbPath || undefined,
     allowFetch: false,
     silent: true,
@@ -349,7 +380,6 @@ function createSerializableOptions(options) {
   return {
     mode: options.mode,
     source: options.source,
-    legacyDir: options.legacyDir,
     dbPath: options.dbPath,
     originalZip: options.originalZip,
     originalExtractDir: options.originalExtractDir,
@@ -367,7 +397,6 @@ function buildCompareSetRunner(compareSet, options) {
         days: definition.days,
         rrRatio: definition.rrRatio,
         source: options.source,
-        legacyDir: options.legacyDir || undefined,
         dbPath: options.dbPath || undefined,
         allowFetch: false,
         silent: true,
@@ -376,7 +405,6 @@ function buildCompareSetRunner(compareSet, options) {
       rightRunner: (definition) => runBacktest(definition.rrRatio, definition.strategies, {
         days: definition.days,
         source: options.source,
-        legacyDir: options.legacyDir || undefined,
         dbPath: options.dbPath || undefined,
         allowFetch: false,
         silent: true,
@@ -394,7 +422,6 @@ function buildCompareSetRunner(compareSet, options) {
       rightRunner: (definition) => runBacktest(definition.rrRatio, definition.strategies, {
         days: definition.days,
         source: options.source,
-        legacyDir: options.legacyDir || undefined,
         dbPath: options.dbPath || undefined,
         allowFetch: false,
         silent: true,
@@ -489,7 +516,7 @@ async function runCompareSet(compareSet, options) {
     compareSet,
     mode: options.mode,
     source: options.source,
-    legacyDir: options.legacyDir,
+    dbPath: options.dbPath || DEFAULT_DB_PATH,
     jobs,
     elapsedMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
     totalCases: caseResults.length,
@@ -508,7 +535,7 @@ function buildMarkdownReport(output) {
   sections.push(`- Compare set: ${output.compareSet}`);
   sections.push(`- Mode: ${output.mode}`);
   sections.push(`- Source: ${output.source}`);
-  sections.push(`- Legacy dir: ${output.legacyDir || '(default)'}`);
+  sections.push(`- DB path: ${output.dbPath || DEFAULT_DB_PATH}`);
   sections.push(`- Jobs: ${output.jobs}`);
   sections.push(`- All matched: ${output.allMatched ? 'yes' : 'no'}`);
   sections.push('');
@@ -539,13 +566,32 @@ function buildMarkdownReport(output) {
   return sections.join('\n');
 }
 
+function buildOutput(reports, options) {
+  return {
+    generatedAt: new Date().toISOString(),
+    compareSet: options.compareSet,
+    mode: options.mode,
+    source: options.source,
+    dbPath: options.dbPath || DEFAULT_DB_PATH,
+    jobs: normalizeJobs({ jobs: options.jobs, noParallel: options.noParallel }),
+    now: options.now,
+    tolerances: {
+      price: PRICE_EPSILON,
+      money: MONEY_EPSILON,
+    },
+    reports,
+    allMatched: reports.every((report) => report.failedCases === 0),
+  };
+}
+
 async function runWorker() {
   process.on('message', async (message) => {
     try {
       if (!message || message.type !== 'compare') {
         throw new Error('Unsupported worker payload');
       }
-      const caseResults = await executeCompareBundle(message.bundle.definitions, message.compareSet, message.options || {});
+      const options = validateSqliteOnlyOptions(message.options || {}, 'strategy-version-compare worker');
+      const caseResults = await executeCompareBundle(message.bundle.definitions, message.compareSet, options);
       process.send({ bundleId: message.bundle.bundleId, caseResults });
     } catch (error) {
       console.error('[strategy-version-compare worker] error:', error.message);
@@ -555,12 +601,17 @@ async function runWorker() {
 }
 
 async function main(argv = process.argv.slice(2)) {
+  if (argv.includes('--help')) {
+    printUsage();
+    return;
+  }
+
   if (argv.includes('--worker')) {
     await runWorker();
     return;
   }
 
-  const options = parseArgs(argv);
+  const options = validateSqliteOnlyOptions(parseArgs(argv));
   if (options.progressFile && fs.existsSync(options.progressFile)) {
     fs.unlinkSync(options.progressFile);
   }
@@ -574,21 +625,7 @@ async function main(argv = process.argv.slice(2)) {
     reports.push(await runCompareSet(compareSet, options));
   }
 
-  const output = {
-    generatedAt: new Date().toISOString(),
-    compareSet: options.compareSet,
-    mode: options.mode,
-    source: options.source,
-    legacyDir: options.legacyDir,
-    jobs: normalizeJobs({ jobs: options.jobs, noParallel: options.noParallel }),
-    now: options.now,
-    tolerances: {
-      price: PRICE_EPSILON,
-      money: MONEY_EPSILON,
-    },
-    reports,
-    allMatched: reports.every((report) => report.failedCases === 0),
-  };
+  const output = buildOutput(reports, options);
 
   if (options.jsonReport) {
     fs.writeFileSync(path.resolve(options.jsonReport), JSON.stringify(output, null, 2));
@@ -610,6 +647,7 @@ module.exports = {
   DEFAULT_ORIGINAL_ZIP,
   buildDeltaSummary,
   buildMarkdownReport,
+  buildOutput,
   collectTradeDifferences,
   ensureOriginalSkillDir,
   executeCompareBundle,
@@ -619,9 +657,11 @@ module.exports = {
   main,
   normalizeTradingFunctionsFeatureLabels,
   parseArgs,
+  printUsage,
   runCompareSet,
   runOriginalBacktest,
   summarizeResult,
+  validateSqliteOnlyOptions,
 };
 
 if (require.main === module) {
@@ -630,4 +670,7 @@ if (require.main === module) {
     process.exit(1);
   });
 }
+
+
+
 

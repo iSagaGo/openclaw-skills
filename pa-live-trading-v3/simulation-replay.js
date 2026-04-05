@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const simulationConfig = require('./config-simulation');
+const { assertSqliteOnlySource } = require('./market-data/common');
 const { calcDrawdown, runReplayOptimized } = require('./strategy-replay.optimized');
 const { getDefaultStrategies } = require('./strategy-replay');
 
@@ -35,6 +36,7 @@ async function runSimulationReplay(options = {}) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
+  assertSqliteOnlySource(options, 'simulation-replay');
   const result = await runSimulationReplay(options);
   const drawdown = calcDrawdown(result.trades, result.initialBalance);
   console.log(JSON.stringify({
@@ -49,6 +51,8 @@ async function main(argv = process.argv.slice(2)) {
 }
 
 module.exports = {
+  main,
+  parseArgs,
   runSimulationReplay,
 };
 
@@ -58,3 +62,4 @@ if (require.main === module) {
     process.exit(1);
   });
 }
+
