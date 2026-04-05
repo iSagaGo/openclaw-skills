@@ -10,17 +10,18 @@ const { compareReplayResults } = require('./parity-check');
 const { runRound3BaselineReplay } = require('./round3-baseline-replay');
 const { runBacktest } = require('./backtest-runner');
 const { getKlines } = require('./market-data');
-const { runSimulationReplay } = require('./simulation-replay');
+const { DEFAULT_SOURCE } = require('./market-data/common');
 const round3Baseline = require('./trading-functions.round3.baseline');
 const tradingFunctions = require('./trading-functions');
 const { clearOptimizedCaches } = require('./signal-template-cache.optimized');
+const { buildBundles, normalizeJobs, runBundlesInWorkers } = require('./parallel-worker-utils');
 
 function hrtimeMs(start) {
   return Number(process.hrtime.bigint() - start) / 1e6;
 }
 
 function defaultReportPath(mode, extension) {
-  return path.resolve(__dirname, `../../performance-optimization-round3-${mode}.${extension}`);
+  return path.resolve(__dirname, `../../performance-optimization-batch-${mode}.${extension}`);
 }
 
 function parseArgs(argv) {
@@ -30,44 +31,31 @@ function parseArgs(argv) {
     return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
   };
 
-  const mode = readValue('--mode', 'simple');
+  const jobsValue = readValue('--jobs', '');
+  const nowValue = readValue('--now', '');
+
   return {
-    mode,
-    source: readValue('--source', 'legacy-json'),
-    jsonReport: readValue('--json-report', defaultReportPath(mode, 'json')),
-    mdReport: readValue('--md-report', defaultReportPath(mode, 'md')),
-    progressFile: readValue('--progress-file', defaultReportPath(mode, 'progress.ndjson')),
+    mode: readValue('--mode', 'simple'),
+    source: readValue('--source', DEFAULT_SOURCE),
+    legacyDir: readValue('--legacy-dir', ''),
+    dbPath: readValue('--db-path', ''),
+    jsonReport: readValue('--json-report', defaultReportPath(readValue('--mode', 'simple'), 'json')),
+    mdReport: readValue('--md-report', defaultReportPath(readValue('--mode', 'simple'), 'md')),
+    progressFile: readValue('--progress-file', defaultReportPath(readValue('--mode', 'simple'), 'progress.ndjson')),
+    noParallel: args.includes('--no-parallel'),
+    jobs: jobsValue ? parseInt(jobsValue, 10) : undefined,
+    now: nowValue ? Number(nowValue) : Date.now(),
   };
 }
 
-async function runBaseline(definition, source) {
-  return runRound3BaselineReplay({
-    strategies: definition.strategies,
-    days: definition.days,
-    rrRatio: definition.rrRatio,
-    source,
-    allowFetch: false,
-    silent: true,
-  });
-}
-
-async function runOptimized(definition, source) {
-  if (definition.type.startsWith('backtest')) {
-    return runBacktest(definition.rrRatio, definition.strategies, {
-      days: definition.days,
-      source,
-      allowFetch: false,
-      silent: true,
-    });
-  }
-  return runSimulationReplay({
-    strategies: definition.strategies,
-    days: definition.days,
-    rrRatio: definition.rrRatio,
-    source,
-    allowFetch: false,
-    silent: true,
-  });
+function createSerializableOptions(options) {
+  return {
+    mode: options.mode,
+    source: options.source,
+    legacyDir: options.legacyDir,
+    dbPath: options.dbPath,
+    now: options.now,
+  };
 }
 
 function appendProgress(progressFile, payload) {
@@ -77,7 +65,33 @@ function appendProgress(progressFile, payload) {
   fs.appendFileSync(progressFile, JSON.stringify(payload) + '\n');
 }
 
-async function benchmarkRepresentativeCase(mode, source) {
+async function runBaseline(definition, options) {
+  return runRound3BaselineReplay({
+    strategies: definition.strategies,
+    days: definition.days,
+    rrRatio: definition.rrRatio,
+    source: options.source,
+    legacyDir: options.legacyDir || undefined,
+    dbPath: options.dbPath || undefined,
+    allowFetch: false,
+    silent: true,
+    now: options.now,
+  });
+}
+
+async function runOptimized(definition, options) {
+  return runBacktest(definition.rrRatio, definition.strategies, {
+    days: definition.days,
+    source: options.source,
+    legacyDir: options.legacyDir || undefined,
+    dbPath: options.dbPath || undefined,
+    allowFetch: false,
+    silent: true,
+    now: options.now,
+  });
+}
+
+async function benchmarkRepresentativeCase(mode, options) {
   const preset = getCompareModePreset(mode);
   const definition = {
     caseId: `REP-${preset.symbols[0]}-${preset.windows[0]}-RR${preset.rrValues[0].toFixed(1)}`,
@@ -90,16 +104,16 @@ async function benchmarkRepresentativeCase(mode, source) {
 
   clearOptimizedCaches();
   let start = process.hrtime.bigint();
-  const baseline = await runBaseline(definition, source);
+  const baseline = await runBaseline(definition, options);
   const baselineMs = hrtimeMs(start);
 
   clearOptimizedCaches();
   start = process.hrtime.bigint();
-  const optimizedCold = await runOptimized(definition, source);
+  const optimizedCold = await runOptimized(definition, options);
   const optimizedColdMs = hrtimeMs(start);
 
   start = process.hrtime.bigint();
-  const optimizedWarm = await runOptimized(definition, source);
+  const optimizedWarm = await runOptimized(definition, options);
   const optimizedWarmMs = hrtimeMs(start);
 
   return {
@@ -111,7 +125,7 @@ async function benchmarkRepresentativeCase(mode, source) {
   };
 }
 
-async function benchmarkEnhanceConsolidationZones(mode, source) {
+async function benchmarkEnhanceConsolidationZones(mode, options) {
   const preset = getCompareModePreset(mode);
   const caseResults = [];
   let totalBaselineMs = 0;
@@ -120,9 +134,12 @@ async function benchmarkEnhanceConsolidationZones(mode, source) {
   for (const symbol of preset.symbols) {
     for (const days of preset.windows) {
       const klines = await getKlines(symbol, '1h', days, {
-        source,
+        source: options.source,
+        legacyDir: options.legacyDir || undefined,
+        dbPath: options.dbPath || undefined,
         allowFetch: false,
         silent: true,
+        now: options.now,
       });
       const zones = round3Baseline.findConsolidationZones(klines);
 
@@ -175,46 +192,96 @@ async function benchmarkEnhanceConsolidationZones(mode, source) {
   };
 }
 
-async function runSuite(suite, source, progressFile) {
-  clearOptimizedCaches();
-  const caseResults = [];
-
+async function executeSuiteCase(definition, options) {
   const baselineStart = process.hrtime.bigint();
-  const baselineOutputs = [];
-  for (const definition of suite.definitions) {
-    baselineOutputs.push(await runBaseline(definition, source));
-  }
-  const totalBaselineMs = hrtimeMs(baselineStart);
+  const baselineOutput = await runBaseline(definition, options);
+  const baselineMs = hrtimeMs(baselineStart);
 
-  clearOptimizedCaches();
   const optimizedStart = process.hrtime.bigint();
-  for (let index = 0; index < suite.definitions.length; index += 1) {
-    const definition = suite.definitions[index];
-    const start = process.hrtime.bigint();
-    const optimizedOutput = await runOptimized(definition, source);
-    const optimizedMs = hrtimeMs(start);
-    const baselineOutput = baselineOutputs[index];
-    const difference = compareReplayResults(baselineOutput, optimizedOutput);
+  const optimizedOutput = await runOptimized(definition, options);
+  const optimizedMs = hrtimeMs(optimizedStart);
 
-    const caseResult = {
-      caseId: definition.caseId,
-      type: definition.type,
-      symbol: definition.symbol || null,
-      days: definition.days,
-      rr: definition.rrRatio,
-      passed: difference === null,
-      firstDifference: difference,
-      optimizedMs,
-      baselineTrades: baselineOutput.stats.totalTrades,
-      optimizedTrades: optimizedOutput.stats.totalTrades,
-      baselineBalance: baselineOutput.balance,
-      optimizedBalance: optimizedOutput.balance,
-    };
+  const difference = compareReplayResults(baselineOutput, optimizedOutput);
+  return {
+    caseId: definition.caseId,
+    type: definition.type,
+    symbol: definition.symbol || null,
+    days: definition.days,
+    rr: definition.rrRatio,
+    passed: difference === null,
+    firstDifference: difference,
+    baselineMs,
+    optimizedMs,
+    baselineTrades: baselineOutput.stats.totalTrades,
+    optimizedTrades: optimizedOutput.stats.totalTrades,
+    baselineBalance: baselineOutput.balance,
+    optimizedBalance: optimizedOutput.balance,
+  };
+}
 
-    caseResults.push(caseResult);
-    appendProgress(progressFile, { suite: suite.name, ...caseResult });
+async function executeSuiteBundle(definitions, options) {
+  const caseResults = [];
+  let totalBaselineMs = 0;
+  let totalOptimizedMs = 0;
+
+  for (const definition of definitions) {
+    const result = await executeSuiteCase(definition, options);
+    totalBaselineMs += result.baselineMs;
+    totalOptimizedMs += result.optimizedMs;
+    caseResults.push(result);
   }
-  const totalOptimizedMs = hrtimeMs(optimizedStart);
+
+  return {
+    caseResults,
+    totalBaselineMs,
+    totalOptimizedMs,
+  };
+}
+
+function getSuiteBundleKey(definition) {
+  if (definition.type.endsWith('single')) {
+    return `${definition.type}|${definition.symbol}|${definition.days}`;
+  }
+  return `${definition.type}|${definition.days}`;
+}
+
+async function runSuite(suite, options) {
+  clearOptimizedCaches();
+  const startedAt = process.hrtime.bigint();
+  const jobs = normalizeJobs({ jobs: options.jobs, noParallel: options.noParallel });
+  let caseResults = [];
+  let totalBaselineMs = 0;
+  let totalOptimizedMs = 0;
+
+  if (jobs > 1 && suite.definitions.length > 1) {
+    const bundles = buildBundles(suite.definitions, getSuiteBundleKey);
+    const bundleResults = await runBundlesInWorkers({
+      scriptPath: __filename,
+      cwd: __dirname,
+      bundles,
+      jobs,
+      noParallel: false,
+      payload: {
+        type: 'optimization-suite',
+        options: createSerializableOptions(options),
+      },
+    });
+
+    for (const result of bundleResults) {
+      totalBaselineMs += result.totalBaselineMs;
+      totalOptimizedMs += result.totalOptimizedMs;
+      caseResults = caseResults.concat(result.caseResults);
+    }
+  } else {
+    const result = await executeSuiteBundle(suite.definitions, options);
+    totalBaselineMs = result.totalBaselineMs;
+    totalOptimizedMs = result.totalOptimizedMs;
+    caseResults = result.caseResults;
+  }
+
+  for (const caseResult of caseResults) {
+    appendProgress(options.progressFile, { suite: suite.name, ...caseResult });
+  }
 
   const failures = caseResults.filter((result) => !result.passed);
   return {
@@ -224,6 +291,7 @@ async function runSuite(suite, source, progressFile) {
     failedCases: failures.length,
     totalBaselineMs,
     totalOptimizedMs,
+    wallClockMs: hrtimeMs(startedAt),
     speedup: totalOptimizedMs > 0 ? totalBaselineMs / totalOptimizedMs : null,
     improvementPct: totalBaselineMs > 0 ? ((totalBaselineMs - totalOptimizedMs) / totalBaselineMs) * 100 : null,
     failures,
@@ -233,11 +301,13 @@ async function runSuite(suite, source, progressFile) {
 
 function buildMarkdownReport(output) {
   const lines = [];
-  lines.push('# Performance Optimization Round3 Report');
+  lines.push('# Batch Backtest Optimization Report');
   lines.push('');
   lines.push(`- Generated at: ${output.generatedAt}`);
   lines.push(`- Mode: ${output.mode}`);
   lines.push(`- Source: ${output.source}`);
+  lines.push(`- Legacy dir: ${output.legacyDir || '(default)'}`);
+  lines.push(`- Jobs: ${output.jobs}`);
   lines.push(`- All passed: ${output.allPassed ? 'yes' : 'no'}`);
   lines.push('');
 
@@ -267,37 +337,60 @@ function buildMarkdownReport(output) {
   lines.push(`- Parity: ${output.representativeCase.parity === null ? 'PASS' : 'FAIL'}`);
   lines.push('');
 
-  lines.push('## Suite Summary');
+  lines.push('## Backtest Suite Summary');
   lines.push('');
-  lines.push('| Suite | Passed | Baseline ms | Optimized ms | Speedup | Improvement |');
-  lines.push('| --- | --- | --- | --- | --- | --- |');
+  lines.push('| Suite | Passed | Baseline ms | Optimized ms | Wall clock ms | Speedup | Improvement |');
+  lines.push('| --- | --- | --- | --- | --- | --- | --- |');
   for (const suite of output.suites) {
-    lines.push(`| ${suite.name} | ${suite.passedCases}/${suite.totalCases} | ${suite.totalBaselineMs.toFixed(2)} | ${suite.totalOptimizedMs.toFixed(2)} | ${(suite.speedup || 0).toFixed(2)}x | ${(suite.improvementPct || 0).toFixed(2)}% |`);
+    lines.push(`| ${suite.name} | ${suite.passedCases}/${suite.totalCases} | ${suite.totalBaselineMs.toFixed(2)} | ${suite.totalOptimizedMs.toFixed(2)} | ${((suite.wallClockMs || 0)).toFixed(2)} | ${(suite.speedup || 0).toFixed(2)}x | ${(suite.improvementPct || 0).toFixed(2)}% |`);
   }
   lines.push('');
 
   return lines.join('\n');
 }
 
+async function runWorker() {
+  process.on('message', async (message) => {
+    try {
+      if (!message || message.type !== 'optimization-suite') {
+        throw new Error('Unsupported worker payload');
+      }
+      const result = await executeSuiteBundle(message.bundle.definitions, message.options || {});
+      process.send({ bundleId: message.bundle.bundleId, ...result });
+    } catch (error) {
+      console.error('[optimization-compare worker] error:', error.message);
+      process.exit(1);
+    }
+  });
+}
+
 async function main(argv = process.argv.slice(2)) {
+  if (argv.includes('--worker')) {
+    await runWorker();
+    return;
+  }
+
   const options = parseArgs(argv);
   if (options.progressFile && fs.existsSync(options.progressFile)) {
     fs.unlinkSync(options.progressFile);
   }
 
-  const representativeCase = await benchmarkRepresentativeCase(options.mode, options.source);
+  const representativeCase = await benchmarkRepresentativeCase(options.mode, options);
   const functionBenchmarks = {
-    enhanceConsolidationZones: await benchmarkEnhanceConsolidationZones(options.mode, options.source),
+    enhanceConsolidationZones: await benchmarkEnhanceConsolidationZones(options.mode, options),
   };
   const suites = [];
-  for (const suite of buildOptimizationSuites(options.mode)) {
-    suites.push(await runSuite(suite, options.source, options.progressFile));
+  for (const suite of buildOptimizationSuites(options.mode).filter((item) => item.name.startsWith('backtest'))) {
+    suites.push(await runSuite(suite, options));
   }
 
   const output = {
     generatedAt: new Date().toISOString(),
     mode: options.mode,
     source: options.source,
+    legacyDir: options.legacyDir,
+    jobs: normalizeJobs({ jobs: options.jobs, noParallel: options.noParallel }),
+    now: options.now,
     representativeCase,
     functionBenchmarks,
     suites,
@@ -324,7 +417,9 @@ module.exports = {
   benchmarkEnhanceConsolidationZones,
   benchmarkRepresentativeCase,
   buildMarkdownReport,
+  executeSuiteBundle,
   main,
+  parseArgs,
   runSuite,
 };
 

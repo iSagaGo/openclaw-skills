@@ -354,6 +354,10 @@ async function updateSqliteCache(symbol, interval, days, options = {}) {
   return withDatabase(dbPath, async (database) => {
     const current = await readWindow(database, symbol, interval, days, { now });
     const existing = current.bars.filter((kline) => kline.time >= startTime);
+    if (options.allowFetch === false) {
+      return dedupeAndSortKlines(existing);
+    }
+
     let cursor = existing.length > 0 ? existing[existing.length - 1].time : startTime;
     const endTime = now;
     let fetched = [];
@@ -382,10 +386,6 @@ async function updateSqliteCache(symbol, interval, days, options = {}) {
     }
 
     merged = dedupeAndSortKlines(merged).filter((kline) => kline.time >= startTime);
-
-    if (merged.length === 0 && options.allowFetch === false) {
-      return [];
-    }
 
     await insertKlines(database, symbol, interval, merged);
     await pruneKlines(database, now);

@@ -25,6 +25,10 @@ function parseArgs(argv) {
     suite: readValue('--suite', 'all'),
     reportFile: readValue('--report-file', ''),
     prepare: args.includes('--prepare'),
+    now: (() => {
+      const raw = readValue('--now', '');
+      return raw === '' ? null : Number(raw);
+    })(),
   };
 }
 
@@ -102,12 +106,13 @@ function compareReplayResults(left, right) {
   return null;
 }
 
-async function executeCase(definition, runner) {
+async function executeCase(definition, runner, sharedOptions = {}) {
   const baseOptions = {
     days: definition.days,
     rrRatio: definition.rrRatio,
     strategies: definition.strategies,
     allowFetch: false,
+    now: sharedOptions.now,
   };
 
   const legacy = await runner({ ...baseOptions, source: 'legacy-json' });
@@ -224,10 +229,10 @@ function buildSimulationDualCases() {
   return cases;
 }
 
-async function runCaseList(definitions, runner, progressFile = '') {
+async function runCaseList(definitions, runner, progressFile = '', sharedOptions = {}) {
   const results = [];
   for (const definition of definitions) {
-    const result = await executeCase(definition, runner);
+    const result = await executeCase(definition, runner, sharedOptions);
     results.push(result);
     appendProgress(progressFile, result);
     const status = result.passed ? 'PASS' : 'FAIL';
@@ -239,32 +244,32 @@ async function runCaseList(definitions, runner, progressFile = '') {
   return results;
 }
 
-async function runBacktestSuite(kind, progressFile = '') {
+async function runBacktestSuite(kind, progressFile = '', sharedOptions = {}) {
   const runner = async (options) => runBacktest(options.rrRatio, options.strategies, options);
   if (kind === 'single') {
-    return summarizeCases('backtest-single', await runCaseList(buildBacktestSingleCases(), runner, progressFile));
+    return summarizeCases('backtest-single', await runCaseList(buildBacktestSingleCases(), runner, progressFile, sharedOptions));
   }
   if (kind === 'dual') {
-    return summarizeCases('backtest-dual', await runCaseList(buildBacktestDualCases(), runner, progressFile));
+    return summarizeCases('backtest-dual', await runCaseList(buildBacktestDualCases(), runner, progressFile, sharedOptions));
   }
-  const single = await runCaseList(buildBacktestSingleCases(), runner, progressFile);
-  const dual = await runCaseList(buildBacktestDualCases(), runner, progressFile);
+  const single = await runCaseList(buildBacktestSingleCases(), runner, progressFile, sharedOptions);
+  const dual = await runCaseList(buildBacktestDualCases(), runner, progressFile, sharedOptions);
   return {
     single: summarizeCases('backtest-single', single),
     dual: summarizeCases('backtest-dual', dual),
   };
 }
 
-async function runSimulationSuite(kind, progressFile = '') {
+async function runSimulationSuite(kind, progressFile = '', sharedOptions = {}) {
   const runner = async (options) => runSimulationReplay(options);
   if (kind === 'single') {
-    return summarizeCases('simulation-single', await runCaseList(buildSimulationSingleCases(), runner, progressFile));
+    return summarizeCases('simulation-single', await runCaseList(buildSimulationSingleCases(), runner, progressFile, sharedOptions));
   }
   if (kind === 'dual') {
-    return summarizeCases('simulation-dual', await runCaseList(buildSimulationDualCases(), runner, progressFile));
+    return summarizeCases('simulation-dual', await runCaseList(buildSimulationDualCases(), runner, progressFile, sharedOptions));
   }
-  const single = await runCaseList(buildSimulationSingleCases(), runner, progressFile);
-  const dual = await runCaseList(buildSimulationDualCases(), runner, progressFile);
+  const single = await runCaseList(buildSimulationSingleCases(), runner, progressFile, sharedOptions);
+  const dual = await runCaseList(buildSimulationDualCases(), runner, progressFile, sharedOptions);
   return {
     single: summarizeCases('simulation-single', single),
     dual: summarizeCases('simulation-dual', dual),
@@ -280,6 +285,7 @@ function isAllPassed(report) {
 
 async function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
+  const executionNow = options.now != null ? options.now : Date.now();
 
   if (options.prepare) {
     await marketData.importLegacyJson({});
@@ -294,27 +300,28 @@ async function main(argv = process.argv.slice(2)) {
   let report;
 
   if (suite === 'backtest-single') {
-    report = await runBacktestSuite('single', progressFile);
+    report = await runBacktestSuite('single', progressFile, { now: executionNow });
   } else if (suite === 'backtest-dual') {
-    report = await runBacktestSuite('dual', progressFile);
+    report = await runBacktestSuite('dual', progressFile, { now: executionNow });
   } else if (suite === 'backtest') {
-    report = await runBacktestSuite('all', progressFile);
+    report = await runBacktestSuite('all', progressFile, { now: executionNow });
   } else if (suite === 'simulation-single') {
-    report = await runSimulationSuite('single', progressFile);
+    report = await runSimulationSuite('single', progressFile, { now: executionNow });
   } else if (suite === 'simulation-dual') {
-    report = await runSimulationSuite('dual', progressFile);
+    report = await runSimulationSuite('dual', progressFile, { now: executionNow });
   } else if (suite === 'simulation') {
-    report = await runSimulationSuite('all', progressFile);
+    report = await runSimulationSuite('all', progressFile, { now: executionNow });
   } else {
     report = {
-      backtest: await runBacktestSuite('all', progressFile),
-      simulation: await runSimulationSuite('all', progressFile),
+      backtest: await runBacktestSuite('all', progressFile, { now: executionNow }),
+      simulation: await runSimulationSuite('all', progressFile, { now: executionNow }),
     };
   }
 
   const output = {
     generatedAt,
     suite,
+    now: executionNow,
     tolerances: {
       price: PRICE_EPSILON,
       money: MONEY_EPSILON,
@@ -338,7 +345,9 @@ module.exports = {
   PRICE_EPSILON,
   MONEY_EPSILON,
   compareReplayResults,
+  executeCase,
   main,
+  parseArgs,
 };
 
 if (require.main === module) {

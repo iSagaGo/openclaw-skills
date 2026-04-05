@@ -1,9 +1,9 @@
-﻿const path = require('path');
+const path = require('path');
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..', '..');
 const DEFAULT_CACHE_DIR = path.join(ROOT_DIR, '.kline-cache');
 const DEFAULT_DB_PATH = path.join(ROOT_DIR, 'market-data.sqlite');
-const DEFAULT_SOURCE = 'legacy-json';
+const DEFAULT_SOURCE = 'sqlite';
 const SUPPORTED_INTERVALS = new Set(['1h']);
 const DEFAULT_FETCH_SYMBOLS = ['BTCUSDT', 'SOLUSDT'];
 

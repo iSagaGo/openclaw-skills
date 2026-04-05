@@ -1,4 +1,5 @@
 const { getKlines } = require('./market-data');
+const { getSelectedSource } = require('./market-data/common');
 const { calculatePnL, checkExit } = require('./trading-engine');
 const simulationConfig = require('./config-simulation');
 const { getDefaultStrategies } = require('./strategy-replay');
@@ -31,7 +32,7 @@ async function loadKlinesMap(strategies, days, options = {}) {
 
   for (const strategy of strategies) {
     const cacheKey = [
-      options.source || 'legacy-json',
+      getSelectedSource(options),
       strategy.symbol,
       strategy.interval,
       days,

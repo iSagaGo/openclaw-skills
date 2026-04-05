@@ -5,10 +5,12 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const marketData = require('./market-data');
+const { DEFAULT_SOURCE } = require('./market-data/common');
 const { buildStrategyCompareCases, getCompareModePreset, normalizeCompareSet } = require('./compare-mode-presets');
 const { compareReplayResults, PRICE_EPSILON, MONEY_EPSILON } = require('./parity-check');
 const { runRound3BaselineReplay } = require('./round3-baseline-replay');
 const { runBacktest } = require('./backtest-runner');
+const { buildBundles, normalizeJobs, runBundlesInWorkers } = require('./parallel-worker-utils');
 
 const DEFAULT_ORIGINAL_ZIP = path.resolve(__dirname, '../../pa-live-trading-v3-backup-20260404.zip');
 const DEFAULT_ORIGINAL_EXTRACT_DIR = path.resolve(__dirname, '../../_compare/pa-live-trading-v3-backup-20260404');
@@ -23,11 +25,13 @@ function parseArgs(argv) {
 
   const compareSet = normalizeCompareSet(readValue('--compare-set', 'baseline-current'));
   const mode = readValue('--mode', 'simple');
+  const nowValue = readValue('--now', '');
+  const jobsValue = readValue('--jobs', '');
 
   return {
     compareSet,
     mode,
-    source: readValue('--source', 'legacy-json'),
+    source: readValue('--source', DEFAULT_SOURCE),
     legacyDir: readValue('--legacy-dir', ''),
     dbPath: readValue('--db-path', ''),
     originalZip: readValue('--original-zip', DEFAULT_ORIGINAL_ZIP),
@@ -36,6 +40,9 @@ function parseArgs(argv) {
     mdReport: readValue('--md-report', defaultReportPath(compareSet, mode, 'md')),
     progressFile: readValue('--progress-file', defaultReportPath(compareSet, mode, 'progress.ndjson')),
     strict: args.includes('--strict'),
+    noParallel: args.includes('--no-parallel'),
+    jobs: jobsValue ? parseInt(jobsValue, 10) : undefined,
+    now: nowValue ? Number(nowValue) : Date.now(),
   };
 }
 
@@ -54,7 +61,7 @@ function normalizeTradingFunctionsFeatureLabels(filePath) {
 
   let text = fs.readFileSync(filePath, 'utf8');
   const originalText = text;
-  text = text.replace(/features\.push\('.*?\);/, "features.push('rapid-move-zone');");
+  text = text.replace(/features\.push\('.*?'\);/, "features.push('rapid-move-zone');");
   text = text.replace(/strength \+= 3;\r?\n\s+features\.push\('rapid-move-zone'\);/, "strength += 3;\n      features.push('historical-level');");
   text = text.replace(/features\.push\(`\$\{touches\}.*?\);/, 'features.push(`${touches} touches`);');
 
@@ -147,6 +154,7 @@ async function runOriginalBacktest(definition, options, originalModules) {
     dbPath: options.dbPath || undefined,
     allowFetch: false,
     silent: true,
+    now: options.now,
   });
 
   const config = {
@@ -285,11 +293,7 @@ function collectTradeDifferences(left, right) {
   }
 
   if (left.trades.length !== right.trades.length) {
-    differences.push({
-      type: 'trade-count',
-      left: left.trades.length,
-      right: right.trades.length,
-    });
+    differences.push({ type: 'trade-count', left: left.trades.length, right: right.trades.length });
   }
 
   return differences;
@@ -328,28 +332,10 @@ function buildDeltaSummary(leftSummary, rightSummary) {
   };
 }
 
-async function runBaselineBacktest(definition, options) {
-  return runRound3BaselineReplay({
-    strategies: definition.strategies,
-    days: definition.days,
-    rrRatio: definition.rrRatio,
-    source: options.source,
-    legacyDir: options.legacyDir || undefined,
-    dbPath: options.dbPath || undefined,
-    allowFetch: false,
-    silent: true,
-  });
-}
-
-async function runCurrentBacktest(definition, options) {
-  return runBacktest(definition.rrRatio, definition.strategies, {
-    days: definition.days,
-    source: options.source,
-    legacyDir: options.legacyDir || undefined,
-    dbPath: options.dbPath || undefined,
-    allowFetch: false,
-    silent: true,
-  });
+function formatSummaryLine(caseResult) {
+  const left = caseResult.summaries[caseResult.leftLabel];
+  const right = caseResult.summaries[caseResult.rightLabel];
+  return `${caseResult.passed ? 'PASS' : 'FAIL'} ${caseResult.caseId} | ${caseResult.leftLabel} ${left.trades} trades / $${left.finalBalance.toFixed(2)} | ${caseResult.rightLabel} ${right.trades} trades / $${right.finalBalance.toFixed(2)}`;
 }
 
 function appendProgress(progressFile, payload) {
@@ -359,13 +345,43 @@ function appendProgress(progressFile, payload) {
   fs.appendFileSync(progressFile, JSON.stringify(payload) + '\n');
 }
 
+function createSerializableOptions(options) {
+  return {
+    mode: options.mode,
+    source: options.source,
+    legacyDir: options.legacyDir,
+    dbPath: options.dbPath,
+    originalZip: options.originalZip,
+    originalExtractDir: options.originalExtractDir,
+    now: options.now,
+  };
+}
+
 function buildCompareSetRunner(compareSet, options) {
   if (compareSet === 'baseline-current') {
     return {
       leftLabel: 'baseline',
       rightLabel: 'current',
-      leftRunner: (definition) => runBaselineBacktest(definition, options),
-      rightRunner: (definition) => runCurrentBacktest(definition, options),
+      leftRunner: (definition) => runRound3BaselineReplay({
+        strategies: definition.strategies,
+        days: definition.days,
+        rrRatio: definition.rrRatio,
+        source: options.source,
+        legacyDir: options.legacyDir || undefined,
+        dbPath: options.dbPath || undefined,
+        allowFetch: false,
+        silent: true,
+        now: options.now,
+      }),
+      rightRunner: (definition) => runBacktest(definition.rrRatio, definition.strategies, {
+        days: definition.days,
+        source: options.source,
+        legacyDir: options.legacyDir || undefined,
+        dbPath: options.dbPath || undefined,
+        allowFetch: false,
+        silent: true,
+        now: options.now,
+      }),
     };
   }
 
@@ -375,62 +391,96 @@ function buildCompareSetRunner(compareSet, options) {
       leftLabel: 'original',
       rightLabel: 'current',
       leftRunner: (definition) => runOriginalBacktest(definition, options, originalModules),
-      rightRunner: (definition) => runCurrentBacktest(definition, options),
+      rightRunner: (definition) => runBacktest(definition.rrRatio, definition.strategies, {
+        days: definition.days,
+        source: options.source,
+        legacyDir: options.legacyDir || undefined,
+        dbPath: options.dbPath || undefined,
+        allowFetch: false,
+        silent: true,
+        now: options.now,
+      }),
     };
   }
 
   throw new Error(`Unsupported compare set: ${compareSet}`);
 }
 
-function formatSummaryLine(caseResult) {
-  const left = caseResult.summaries[caseResult.leftLabel];
-  const right = caseResult.summaries[caseResult.rightLabel];
-  return `${caseResult.passed ? 'PASS' : 'FAIL'} ${caseResult.caseId} | ${caseResult.leftLabel} ${left.trades} trades / $${left.finalBalance.toFixed(2)} | ${caseResult.rightLabel} ${right.trades} trades / $${right.finalBalance.toFixed(2)}`;
+async function executeCompareCase(definition, compareSet, options) {
+  const preset = getCompareModePreset(options.mode);
+  const runner = buildCompareSetRunner(compareSet, options);
+  const leftResult = await runner.leftRunner(definition);
+  const rightResult = await runner.rightRunner(definition);
+  const leftSummary = summarizeResult(runner.leftLabel, leftResult);
+  const rightSummary = summarizeResult(runner.rightLabel, rightResult);
+  const firstDifference = compareReplayResults(leftResult, rightResult);
+
+  const caseResult = {
+    caseId: definition.caseId,
+    compareSet,
+    mode: options.mode,
+    symbol: definition.symbol,
+    interval: preset.interval,
+    days: definition.days,
+    rr: definition.rrRatio,
+    leftLabel: runner.leftLabel,
+    rightLabel: runner.rightLabel,
+    passed: firstDifference === null,
+    summaries: {
+      [runner.leftLabel]: leftSummary,
+      [runner.rightLabel]: rightSummary,
+    },
+    deltas: buildDeltaSummary(leftSummary, rightSummary),
+  };
+
+  if (options.mode !== 'simple') {
+    caseResult.firstDifference = firstDifference;
+  }
+  if (options.mode === 'full') {
+    caseResult.tradeDifferences = collectTradeDifferences(leftResult, rightResult);
+  }
+
+  return caseResult;
+}
+
+async function executeCompareBundle(definitions, compareSet, options) {
+  const caseResults = [];
+  for (const definition of definitions) {
+    caseResults.push(await executeCompareCase(definition, compareSet, options));
+  }
+  return caseResults;
 }
 
 async function runCompareSet(compareSet, options) {
-  const preset = getCompareModePreset(options.mode);
   const definitions = buildStrategyCompareCases(options.mode, compareSet);
-  const runner = buildCompareSetRunner(compareSet, options);
-  const caseResults = [];
+  const startedAt = process.hrtime.bigint();
+  let caseResults = [];
+  const jobs = normalizeJobs({ jobs: options.jobs, noParallel: options.noParallel });
 
-  for (const definition of definitions) {
-    const leftResult = await runner.leftRunner(definition);
-    const rightResult = await runner.rightRunner(definition);
-    const leftSummary = summarizeResult(runner.leftLabel, leftResult);
-    const rightSummary = summarizeResult(runner.rightLabel, rightResult);
-    const firstDifference = compareReplayResults(leftResult, rightResult);
-
-    const caseResult = {
-      caseId: definition.caseId,
-      compareSet,
-      mode: options.mode,
-      symbol: definition.symbol,
-      interval: preset.interval,
-      days: definition.days,
-      rr: definition.rrRatio,
-      leftLabel: runner.leftLabel,
-      rightLabel: runner.rightLabel,
-      passed: firstDifference === null,
-      summaries: {
-        [runner.leftLabel]: leftSummary,
-        [runner.rightLabel]: rightSummary,
+  if (jobs > 1 && definitions.length > 1) {
+    const bundles = buildBundles(definitions, (definition) => `${definition.symbol}|${definition.days}`);
+    const bundleResults = await runBundlesInWorkers({
+      scriptPath: __filename,
+      cwd: __dirname,
+      bundles,
+      jobs,
+      noParallel: false,
+      payload: {
+        type: 'compare',
+        compareSet,
+        options: createSerializableOptions(options),
       },
-      deltas: buildDeltaSummary(leftSummary, rightSummary),
-    };
+    });
+    caseResults = bundleResults.flatMap((result) => result.caseResults);
+  } else {
+    caseResults = await executeCompareBundle(definitions, compareSet, options);
+  }
 
-    if (options.mode !== 'simple') {
-      caseResult.firstDifference = firstDifference;
-    }
-    if (options.mode === 'full') {
-      caseResult.tradeDifferences = collectTradeDifferences(leftResult, rightResult);
-    }
-
-    caseResults.push(caseResult);
+  for (const caseResult of caseResults) {
     appendProgress(options.progressFile, caseResult);
     console.log(formatSummaryLine(caseResult));
-    if (!caseResult.passed && firstDifference) {
-      console.log(JSON.stringify(firstDifference, null, 2));
+    if (!caseResult.passed && caseResult.firstDifference) {
+      console.log(JSON.stringify(caseResult.firstDifference, null, 2));
     }
   }
 
@@ -439,6 +489,9 @@ async function runCompareSet(compareSet, options) {
     compareSet,
     mode: options.mode,
     source: options.source,
+    legacyDir: options.legacyDir,
+    jobs,
+    elapsedMs: Number(process.hrtime.bigint() - startedAt) / 1e6,
     totalCases: caseResults.length,
     passedCases: caseResults.length - failures.length,
     failedCases: failures.length,
@@ -455,6 +508,8 @@ function buildMarkdownReport(output) {
   sections.push(`- Compare set: ${output.compareSet}`);
   sections.push(`- Mode: ${output.mode}`);
   sections.push(`- Source: ${output.source}`);
+  sections.push(`- Legacy dir: ${output.legacyDir || '(default)'}`);
+  sections.push(`- Jobs: ${output.jobs}`);
   sections.push(`- All matched: ${output.allMatched ? 'yes' : 'no'}`);
   sections.push('');
 
@@ -464,6 +519,7 @@ function buildMarkdownReport(output) {
     sections.push(`- Total: ${report.totalCases}`);
     sections.push(`- Passed: ${report.passedCases}`);
     sections.push(`- Failed: ${report.failedCases}`);
+    sections.push(`- Elapsed: ${((report.elapsedMs || 0)).toFixed(2)} ms`);
     sections.push('');
     sections.push('| Case | Match | Left trades | Right trades | Left balance | Right balance | Delta return |');
     sections.push('| --- | --- | --- | --- | --- | --- | --- |');
@@ -483,7 +539,27 @@ function buildMarkdownReport(output) {
   return sections.join('\n');
 }
 
+async function runWorker() {
+  process.on('message', async (message) => {
+    try {
+      if (!message || message.type !== 'compare') {
+        throw new Error('Unsupported worker payload');
+      }
+      const caseResults = await executeCompareBundle(message.bundle.definitions, message.compareSet, message.options || {});
+      process.send({ bundleId: message.bundle.bundleId, caseResults });
+    } catch (error) {
+      console.error('[strategy-version-compare worker] error:', error.message);
+      process.exit(1);
+    }
+  });
+}
+
 async function main(argv = process.argv.slice(2)) {
+  if (argv.includes('--worker')) {
+    await runWorker();
+    return;
+  }
+
   const options = parseArgs(argv);
   if (options.progressFile && fs.existsSync(options.progressFile)) {
     fs.unlinkSync(options.progressFile);
@@ -503,6 +579,9 @@ async function main(argv = process.argv.slice(2)) {
     compareSet: options.compareSet,
     mode: options.mode,
     source: options.source,
+    legacyDir: options.legacyDir,
+    jobs: normalizeJobs({ jobs: options.jobs, noParallel: options.noParallel }),
+    now: options.now,
     tolerances: {
       price: PRICE_EPSILON,
       money: MONEY_EPSILON,
@@ -533,9 +612,14 @@ module.exports = {
   buildMarkdownReport,
   collectTradeDifferences,
   ensureOriginalSkillDir,
+  executeCompareBundle,
+  executeCompareCase,
+  formatSummaryLine,
   loadOriginalModules,
   main,
   normalizeTradingFunctionsFeatureLabels,
+  parseArgs,
+  runCompareSet,
   runOriginalBacktest,
   summarizeResult,
 };

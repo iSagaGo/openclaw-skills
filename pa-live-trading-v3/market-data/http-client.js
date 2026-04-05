@@ -7,6 +7,7 @@ const dns = require('dns');
 const { dedupeAndSortKlines, intervalToMs } = require('./common');
 
 const BINANCE_FAPI = 'https://fapi.binance.com';
+const DEFAULT_HTTP_PROXY_URL = 'http://127.0.0.1:8800';
 const DEBUG_PROXY = process.env.KLINE_PROXY_DEBUG === '1';
 
 function debugLog(...args) {
@@ -20,46 +21,125 @@ function sleep(ms) {
 }
 
 function httpGet(url) {
-  const proxyUrl = process.env.KLINE_PROXY_URL || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '';
-  const mode = (process.env.KLINE_PROXY_MODE || 'direct-first').toLowerCase();
+  const mode = (process.env.KLINE_PROXY_MODE || 'race').toLowerCase();
+  const proxyUrl = resolveProxyUrl(mode);
 
   debugLog(`proxy mode=${mode}`, proxyUrl ? `proxy=${proxyUrl}` : 'proxy=none');
 
-  const attempts = [];
-  if (mode === 'proxy-first') {
-    if (proxyUrl) attempts.push({ label: `proxy ${proxyUrl}`, fn: () => httpGetViaProxy(url, proxyUrl) });
-    attempts.push({ label: 'direct', fn: () => httpGetDirect(url) });
-  } else {
-    attempts.push({ label: 'direct', fn: () => httpGetDirect(url) });
-    if (proxyUrl) attempts.push({ label: `proxy ${proxyUrl}`, fn: () => httpGetViaProxy(url, proxyUrl) });
+  const attempts = buildAttempts(url, proxyUrl, mode);
+  if (mode === 'race') {
+    return tryRace(attempts);
   }
 
   return trySequential(attempts);
 }
 
+function resolveProxyUrl(mode) {
+  if (mode === 'race') {
+    return DEFAULT_HTTP_PROXY_URL;
+  }
+
+  return process.env.KLINE_PROXY_URL
+    || process.env.HTTPS_PROXY
+    || process.env.HTTP_PROXY
+    || DEFAULT_HTTP_PROXY_URL;
+}
+
+function buildAttempts(url, proxyUrl, mode) {
+  const directAttempt = { label: 'direct', fn: (signal) => httpGetDirect(url, signal) };
+  const proxyAttempt = proxyUrl ? { label: `proxy ${proxyUrl}`, fn: (signal) => httpGetViaProxy(url, proxyUrl, signal) } : null;
+
+  if (mode === 'proxy-first') {
+    return proxyAttempt ? [proxyAttempt, directAttempt] : [directAttempt];
+  }
+
+  if (mode === 'direct-first') {
+    return proxyAttempt ? [directAttempt, proxyAttempt] : [directAttempt];
+  }
+
+  return proxyAttempt ? [directAttempt, proxyAttempt] : [directAttempt];
+}
+
 async function trySequential(attempts) {
   let lastErr = null;
+  const failures = [];
   for (const attempt of attempts) {
     try {
       debugLog(`attempt: ${attempt.label}`);
       return await attempt.fn();
     } catch (err) {
       lastErr = err;
+      failures.push(`${attempt.label}: ${err.message}`);
       console.warn(`[kline-cache] attempt failed (${attempt.label}): ${err.message}`);
     }
   }
-  throw lastErr || new Error('All attempts failed');
+  throw new Error(failures.length > 0 ? `All attempts failed: ${failures.join(' | ')}` : (lastErr?.message || 'All attempts failed'));
 }
 
-function httpGetDirect(url) {
-  return httpGetWithAgent(url, null, 'direct');
+function tryRace(attempts) {
+  if (attempts.length <= 1) {
+    return attempts[0].fn();
+  }
+
+  return new Promise((resolve, reject) => {
+    const controllers = attempts.map(() => new AbortController());
+    const failures = new Array(attempts.length);
+    let settled = false;
+    let failureCount = 0;
+
+    attempts.forEach((attempt, index) => {
+      debugLog(`attempt(race): ${attempt.label}`);
+      attempt.fn(controllers[index].signal)
+        .then((result) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          controllers.forEach((controller, controllerIndex) => {
+            if (controllerIndex !== index) {
+              controller.abort();
+            }
+          });
+          debugLog(`selected attempt: ${attempt.label}`);
+          resolve(result);
+        })
+        .catch((error) => {
+          if (isAbortError(error)) {
+            return;
+          }
+
+          failures[index] = `${attempt.label}: ${error.message}`;
+          console.warn(`[kline-cache] attempt failed (${attempt.label}): ${error.message}`);
+
+          if (settled) {
+            return;
+          }
+
+          failureCount += 1;
+
+          if (failureCount === attempts.length) {
+            const message = `All attempts failed: ${failures.filter(Boolean).join(' | ')}`;
+            console.warn(`[kline-cache] ${message}`);
+            reject(new Error(message));
+          }
+        });
+    });
+  });
 }
 
-function httpGetViaProxy(url, proxyUrl) {
-  return httpGetWithAgent(url, createProxyAgent(proxyUrl), 'proxy');
+function isAbortError(error) {
+  return error?.name === 'AbortError' || error?.code === 'ABORT_ERR';
 }
 
-function httpGetWithAgent(url, agent, label) {
+function httpGetDirect(url, signal) {
+  return httpGetWithAgent(url, null, 'direct', signal);
+}
+
+function httpGetViaProxy(url, proxyUrl, signal) {
+  return httpGetWithAgent(url, createProxyAgent(proxyUrl), 'proxy', signal);
+}
+
+function httpGetWithAgent(url, agent, label, signal) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const target = `${parsed.hostname}:${parsed.port || 443}`;
@@ -70,6 +150,7 @@ function httpGetWithAgent(url, agent, label) {
       path: parsed.pathname + parsed.search,
       timeout: 30000,
       agent: agent || undefined,
+      signal,
     };
 
     debugLog(`httpGetWithAgent label=${label} agent=${agent ? agent.constructor.name : 'none'}`);
@@ -92,7 +173,16 @@ function httpGetWithAgent(url, agent, label) {
       });
     });
 
-    req.on('error', (error) => reject(new Error(`[${label}] ${target} ${error.code || ''} ${error.message}`.trim())));
+    req.on('error', (error) => {
+      if (isAbortError(error) || signal?.aborted) {
+        const abortError = new Error(error?.message || 'The operation was aborted');
+        abortError.name = error?.name || 'AbortError';
+        abortError.code = error?.code || 'ABORT_ERR';
+        reject(abortError);
+        return;
+      }
+      reject(new Error(`[${label}] ${target} ${error.code || ''} ${error.message}`.trim()));
+    });
     req.on('timeout', () => {
       req.destroy();
       reject(new Error(`[${label}] ${target} Request timeout (30s)`));
