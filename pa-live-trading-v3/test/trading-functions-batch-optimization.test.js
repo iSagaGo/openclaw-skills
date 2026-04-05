@@ -6,7 +6,7 @@ const baseline = require('../trading-functions.round3.baseline');
 const current = require('../trading-functions');
 const { getKlines } = require('../market-data');
 
-const FIXED_LEGACY_DIR = 'D:\\codex\\PA½»Ò×\\_tmp_legacy_180d_only';
+const FIXED_LEGACY_DIR = 'D:\\codex\\PAäº¤æ˜“\\_tmp_legacy_180d_only';
 
 function getIntervalKey(symbol) {
   return symbol === 'SOLUSDT' ? 'sol_1h' : `${symbol.replace('USDT', '').toLowerCase()}_1h`;

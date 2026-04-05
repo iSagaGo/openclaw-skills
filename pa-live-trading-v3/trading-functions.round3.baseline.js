@@ -1,7 +1,8 @@
 /**
  * PA Live Trading V3 - 共享策略函数模块
  * 
- * 所有策略函数接�?config 参数，不依赖全局 CONFIG�? * config 需包含: rapidMoveThreshold, historicalLookback, touchTolerance,
+ * ???????? config ???????? CONFIG?
+ * config ???: rapidMoveThreshold, historicalLookback, touchTolerance,
  *                bosLookback, minBreakAmount, requireCloseConfirm,
  *                riskWithBOS, riskWithoutBOS
  */
@@ -176,7 +177,7 @@ function enhanceConsolidationZones(klines, zones, config) {
   return enhanced;
 }
 
-// ==================== BOS检�?====================
+// ==================== BOS?? ====================
 
 function findPreviousHigh(klines, lookback = 20) {
   if (klines.length < lookback) return null;
@@ -374,9 +375,11 @@ function findResistanceZone(klines, consolidationZones) {
 
 /**
  * generateSignal - 生成交易信号
- * @param {Array} klines - K线数�? * @param {string} interval - 'sol_1h' �?'btc_1h' 等，sol_1h 时跳�?BOS
+ * @param {Array} klines - K???
+ * @param {string} interval - 'sol_1h' ? 'btc_1h' ??sol_1h ??? BOS
+ * @returns {object|null} ????? null
  * @param {object} config - 策略配置
- * @returns {object|null} 信号对象�?null
+ * @returns {object|null} 信号对象或 null
  */
 function generateSignal(klines, interval, config) {
   if (klines.length < 100) return null;

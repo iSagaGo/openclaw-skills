@@ -307,3 +307,10 @@ pa-live-trading-v3/
 - 可选环境变量：
   - `KLINE_PROXY_MODE=direct-first|proxy-first|race`
   - `KLINE_PROXY_URL=http://127.0.0.1:8800`
+
+## 开发约束
+
+- 项目文本文件统一使用 **UTF-8 无 BOM**。
+- 提交前请运行 `npm run check:encoding`；只检查 staged 文件时使用 `npm run check:encoding:staged`。
+- 首次在本仓库启用提交前门禁，请运行 `npm run install:hooks`。
+- 如果需要保留会触发启发式规则的特殊样例，必须显式写入 `encoding-guard.allowlist.json`，不能依赖人工约定。

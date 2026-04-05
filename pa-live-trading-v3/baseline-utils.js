@@ -1,4 +1,4 @@
-﻿const fs = require('fs');
+const fs = require('fs');
 const path = require('path');
 
 const DEFAULT_BASELINE_ROOT = path.resolve(__dirname, 'baselines');

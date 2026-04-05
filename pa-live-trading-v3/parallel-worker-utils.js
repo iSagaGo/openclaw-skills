@@ -1,4 +1,4 @@
-﻿const os = require('os');
+const os = require('os');
 const path = require('path');
 const { fork } = require('child_process');
 
