@@ -4,3 +4,4 @@ node_modules/
 __pycache__/
 *.pyc
 /tmp/
+pa-live-trading-v3/data-simulation/
