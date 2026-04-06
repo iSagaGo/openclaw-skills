@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { KNOWN_MOJIBAKE_TOKENS } = require('./runtime-text');
 
 const PROJECT_ROOT = __dirname;
 const REPO_ROOT = path.resolve(PROJECT_ROOT, '..');
@@ -17,28 +18,17 @@ const TEXT_EXTENSIONS = new Set([
   '.sh',
   '.yml',
   '.yaml',
+  '.ps1',
+  '.bat',
 ]);
 
 const MOJIBAKE_MARKERS = [
-  '\u5bee\u20ac',
-  '\u9359\u621e',
-  '\u8364\u7ca8',
-  '\u9369\u8f70\u7c2c',
-  '\u9477\ue044\u59e9',
-  '\u6d5c\u3086\u69d7',
-  '\u7eef\u8364\u7cba',
-  '\u9417\u89c4\u20ac',
-  '\u59af\u2103\u5ad9',
-  '\u7039\u70b5\u6d0f',
-  '\u9365\u70b4\u7974',
-  '\u93c0\u5241\u6ced',
-  '\u93b5\u5b2c\u753b\u7490',
-  '\u951b',
-  '\u9286',
-  '\u9225',
-  '\u951f',
-  '\u9983',
+  ...KNOWN_MOJIBAKE_TOKENS,
   '\u20ac\ufffd',
+  '\u7f02\u54c4\u76af\u0020\u0053\u0051\u004c\u0069\u0074\u0065\u0020\u93c1\u7248\u5d41\u6434',
+  '\u6d5c\u3086\u69d7\u93cd\u7a3f\u7e3e\u9474\u6c2d\u6e70\u7487\ue15f\u7876\u59ab\u20ac\u93cc\u30e5\u3051\u7490',
+  '\u59af\u2103\u5ad9\u9429\u6a40\u53a4\u7f03\ue1be\u5df1\u704f',
+  '\u7487\u8bf2\u5f47\u93b4\u681c\u02c9\u69bb',
 ];
 
 function normalizeRelPath(relPath) {
@@ -155,9 +145,7 @@ function assertHookInstallable(currentHooksPath, desiredHooksPath, repoRoot = RE
     return;
   }
 
-  throw new Error(
-    `检测到现有 core.hooksPath=${normalizedCurrent}，不会静默覆盖。请先人工处理后再安装仓库门禁。`
-  );
+  throw new Error(`检测到现有 core.hooksPath=${normalizedCurrent}，不会静默覆盖。请先人工处理后再安装仓库门禁。`);
 }
 
 function runGit(args, { encoding = null, repoRoot = REPO_ROOT } = {}) {

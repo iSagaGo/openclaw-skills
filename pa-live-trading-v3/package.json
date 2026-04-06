@@ -19,7 +19,7 @@
     "check:encoding": "node encoding-guard.js",
     "check:encoding:staged": "node encoding-guard.js --staged",
     "install:hooks": "node encoding-guard.js --install-hook",
-    "test:paper-service": "node -e \"require('./test/paper-runtime-status.test.js'); require('./test/paper-console.test.js'); require('./test/paper-preflight.test.js');\"",
+    "test:paper-service": "node -e \"require('./test/paper-runtime-status.test.js'); require('./test/paper-console.test.js'); require('./test/paper-preflight.test.js'); require('./test/runtime-text.test.js'); require('./test/paper-service-config.test.js'); require('./test/paper-log-rotation.test.js'); require('./test/paper-service-common.test.js');\"",
     "paper:start": "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/windows/start-paper.ps1",
     "paper:stop": "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/windows/stop-paper.ps1",
     "paper:status": "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/windows/status-paper.ps1",

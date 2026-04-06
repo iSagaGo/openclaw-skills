@@ -1,5 +1,10 @@
-﻿Set-StrictMode -Version Latest
+Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[Console]::InputEncoding = $utf8NoBom
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 
 function Get-PaperProjectRoot {
   return (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -46,6 +51,7 @@ function Get-PaperPaths {
     WebScript           = Join-Path $ProjectRoot 'web-console\paper-console.js'
     PreflightScript     = Join-Path $ProjectRoot 'scripts\windows\paper-preflight.js'
     RuntimeStatusScript = Join-Path $ProjectRoot 'scripts\windows\paper-runtime-status.js'
+    LogRotationScript  = Join-Path $ProjectRoot 'scripts\windows\paper-log-rotation.js'
     CoreRecord          = Join-Path $dataDir 'paper.process.json'
     WebRecord           = Join-Path $dataDir 'paper-web.process.json'
     HeartbeatFile       = Join-Path $dataDir 'heartbeat.json'
@@ -75,7 +81,7 @@ function Write-PaperServiceLog {
   }
 
   $stamp = (Get-Date).ToString('o')
-  Add-Content -LiteralPath $LogPath -Value "[$stamp] $Message" -Encoding UTF8
+  [System.IO.File]::AppendAllText($LogPath, "[$stamp] $Message`r`n", $utf8NoBom)
 }
 
 function Read-JsonIfExists {
@@ -100,7 +106,7 @@ function Write-JsonFile {
   }
 
   $json = $Value | ConvertTo-Json -Depth 8
-  Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
+  [System.IO.File]::WriteAllText($Path, $json, $utf8NoBom)
 }
 
 function Get-WindowsProcessSnapshot {
@@ -140,6 +146,23 @@ function Test-PaperCommandLineHasMarker {
   )
 
   return -not [string]::IsNullOrWhiteSpace($CommandLine) -and $CommandLine.Contains($ProjectRoot) -and $CommandLine.Contains($Marker)
+}
+
+function Test-PaperShouldStopPortProcess {
+  param(
+    [int]$StoppedCount = 0,
+    [string]$CommandLine,
+    [string]$ProjectRoot,
+    [string[]]$ScriptMarkers
+  )
+
+  foreach ($marker in $ScriptMarkers) {
+    if (Test-PaperCommandLineHasMarker -CommandLine $CommandLine -ProjectRoot $ProjectRoot -Marker $marker) {
+      return $true
+    }
+  }
+
+  return $false
 }
 
 function Test-PaperRecordMatches {
@@ -191,15 +214,32 @@ function Get-PaperFallbackProcesses {
 function Get-PaperPortProcess {
   param(
     [int]$Port,
-    [string]$Host = '127.0.0.1'
+    [string]$ListenHost = '127.0.0.1'
   )
 
-  $listener = Get-NetTCPConnection -LocalAddress $Host -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($null -eq $listener) {
-    return $null
+  $netstatLines = @(netstat -ano -p tcp | Select-String 'LISTENING')
+  foreach ($line in $netstatLines) {
+    $parts = ($line.ToString().Trim() -split '\s+')
+    if ($parts.Count -lt 5) {
+      continue
+    }
+
+    $localAddress = $parts[1]
+    $state = $parts[3]
+    $pidText = $parts[4]
+    if ($localAddress -ne ("${ListenHost}:$Port") -or $state -ne 'LISTENING') {
+      continue
+    }
+
+    $pid = 0
+    if (-not [int]::TryParse($pidText, [ref]$pid)) {
+      continue
+    }
+
+    return Get-WindowsProcessSnapshot -ProcessId $pid
   }
 
-  return Get-WindowsProcessSnapshot -ProcessId ([int]$listener.OwningProcess)
+  return $null
 }
 
 function Stop-PaperRole {
@@ -207,7 +247,9 @@ function Stop-PaperRole {
     [string]$RecordPath,
     [string]$ProjectRoot,
     [string[]]$ScriptMarkers,
-    [string]$LogPath
+    [string]$LogPath,
+    [int]$Port = 0,
+    [string]$ListenHost = '127.0.0.1'
   )
 
   $stopped = @()
@@ -229,6 +271,23 @@ function Stop-PaperRole {
     Stop-Process -Id ([int]$process.ProcessId) -Force -ErrorAction SilentlyContinue
     $stopped += [int]$process.ProcessId
     Write-PaperServiceLog -LogPath $LogPath -Message "stopped fallback process $($process.ProcessId) markers=$($ScriptMarkers -join ',')"
+  }
+
+  if ($Port -gt 0) {
+    $portProcess = Get-PaperPortProcess -Port $Port -ListenHost $ListenHost
+    if ($null -ne $portProcess -and -not ($stopped -contains [int]$portProcess.ProcessId)) {
+      $shouldStopPortProcess = Test-PaperShouldStopPortProcess `
+        -StoppedCount $stopped.Count `
+        -CommandLine ([string]$portProcess.CommandLine) `
+        -ProjectRoot $ProjectRoot `
+        -ScriptMarkers $ScriptMarkers
+
+      if ($shouldStopPortProcess) {
+        Stop-Process -Id ([int]$portProcess.ProcessId) -Force -ErrorAction SilentlyContinue
+        $stopped += [int]$portProcess.ProcessId
+        Write-PaperServiceLog -LogPath $LogPath -Message "stopped port-owned process $($portProcess.ProcessId) on $ListenHost`:$Port markers=$($ScriptMarkers -join ',')"
+      }
+    }
   }
 
   if (Test-Path -LiteralPath $RecordPath) {

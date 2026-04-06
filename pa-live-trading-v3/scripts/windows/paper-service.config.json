@@ -1,8 +1,9 @@
 {
-  "launchMode": "console",
-  "webHost": "127.0.0.1",
-  "webPort": 8011,
-  "startupTimeoutSec": 90,
-  "heartbeatFreshSec": 150,
-  "logTailLines": 200
+    "launchMode":  "hidden",
+    "webHost":  "127.0.0.1",
+    "webPort":  8011,
+    "startupTimeoutSec":  90,
+    "heartbeatFreshSec":  150,
+    "logTailLines":  200,
+    "autoRecoverOnStart":  true
 }

@@ -1,3 +1,5 @@
 {
-  "heuristicPathAllowlist": []
+  "heuristicPathAllowlist": [
+    "pa-live-trading-v3/test/encoding-guard.test.js"
+  ]
 }

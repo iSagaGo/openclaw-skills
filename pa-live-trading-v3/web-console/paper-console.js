@@ -9,6 +9,18 @@ const {
   tailLogFile,
 } = require('../scripts/windows/paper-service-lib');
 const runtimeStatus = require('../scripts/windows/paper-runtime-status');
+const { WEB_COPY, normalizeKnownMojibake } = require('../runtime-text');
+
+const SHANGHAI_FORMATTER = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
 
 function escapeHtml(text) {
   return String(text)
@@ -19,17 +31,68 @@ function escapeHtml(text) {
     .replaceAll("'", '&#39;');
 }
 
+function formatDisplayTimeInShanghai(value) {
+  if (!value) {
+    return WEB_COPY.labels.emptyValue;
+  }
+
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return String(value);
+  }
+
+  const parts = Object.fromEntries(
+    SHANGHAI_FORMATTER.formatToParts(date)
+      .filter((part) => part.type !== 'literal')
+      .map((part) => [part.type, part.value]),
+  );
+
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
+}
+
+function formatLogLineForDisplay(line) {
+  const normalized = normalizeKnownMojibake(String(line ?? ''));
+  const match = normalized.match(/^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2}))\](.*)$/);
+  if (!match) {
+    return normalized;
+  }
+
+  return `[${formatDisplayTimeInShanghai(match[1])}]${match[2]}`;
+}
+
+function buildInfoCards(status) {
+  const cards = [
+    [WEB_COPY.labels.status, status.status],
+    [WEB_COPY.labels.mode, status.mode || 'simulation'],
+    [WEB_COPY.labels.heartbeatAt, formatDisplayTimeInShanghai(status.heartbeatAt)],
+    [WEB_COPY.labels.coreLogUpdatedAt, formatDisplayTimeInShanghai(status.coreLogUpdatedAt)],
+  ];
+
+  if (status.lastCheckCompletedAt) {
+    cards.push([WEB_COPY.labels.lastCheckCompletedAt, formatDisplayTimeInShanghai(status.lastCheckCompletedAt)]);
+  }
+
+  if (status.nextCheckAt) {
+    cards.push([WEB_COPY.labels.nextCheckAt, formatDisplayTimeInShanghai(status.nextCheckAt)]);
+  }
+
+  return cards.map(([label, value]) => (
+    `<div class="card"><div class="label">${escapeHtml(label)}</div><div class="value">${escapeHtml(value || WEB_COPY.labels.emptyValue)}</div></div>`
+  )).join('');
+}
+
 function buildHtmlPage(status, logs) {
   const banner = status.status === 'core-down-web-up'
-    ? '<div style="padding:12px;background:#7f1d1d;color:#fff;border-radius:8px;margin-bottom:16px;">策略核心异常</div>'
+    ? `<div style="padding:12px;background:#7f1d1d;color:#fff;border-radius:8px;margin-bottom:16px;">${WEB_COPY.coreAbnormalBanner}</div>`
     : '';
-  const logText = escapeHtml((logs.lines || []).join('\n'));
+  const logLines = Array.isArray(logs.lines) ? logs.lines.slice().reverse().map(formatLogLineForDisplay) : [];
+  const logText = escapeHtml(logLines.join('\n'));
 
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>PA 模拟盘控制台</title>
+  <title>${WEB_COPY.title}</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <style>
     body { font-family: "Microsoft YaHei", sans-serif; background: #111827; color: #e5e7eb; margin: 0; padding: 24px; }
@@ -41,20 +104,17 @@ function buildHtmlPage(status, logs) {
   </style>
 </head>
 <body>
-  <h1>PA 模拟盘控制台</h1>
+  <h1>${WEB_COPY.title}</h1>
   ${banner}
   <div class="grid">
-    <div class="card"><div class="label">状态</div><div class="value">${escapeHtml(status.status)}</div></div>
-    <div class="card"><div class="label">模式</div><div class="value">${escapeHtml(status.mode || 'simulation')}</div></div>
-    <div class="card"><div class="label">最近心跳</div><div class="value">${escapeHtml(status.heartbeatAt || '暂无')}</div></div>
-    <div class="card"><div class="label">最近核心日志</div><div class="value">${escapeHtml(status.coreLogUpdatedAt || '暂无')}</div></div>
+    ${buildInfoCards(status)}
   </div>
   <div class="card">
-    <div class="label">状态说明</div>
-    <div class="value">${escapeHtml(status.message || '')}</div>
+    <div class="label">${WEB_COPY.labels.statusMessage}</div>
+    <div class="value">${escapeHtml(normalizeKnownMojibake(status.message || ''))}</div>
   </div>
   <div class="card">
-    <div class="label">日志尾部</div>
+    <div class="label">${WEB_COPY.labels.logTail}</div>
     <pre>${logText}</pre>
   </div>
 </body>
@@ -109,7 +169,7 @@ function createPaperConsoleServer({
       }
 
       if (url.pathname === '/') {
-        const logs = await resolvedLogReader('service');
+        const logs = await resolvedLogReader('core');
         response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
         response.end(buildHtmlPage(status, logs));
         return;
@@ -145,5 +205,7 @@ if (require.main === module) {
 module.exports = {
   buildHtmlPage,
   createPaperConsoleServer,
+  formatDisplayTimeInShanghai,
+  formatLogLineForDisplay,
   startPaperConsole,
 };

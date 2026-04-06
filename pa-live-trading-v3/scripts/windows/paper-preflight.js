@@ -1,8 +1,22 @@
-﻿const fs = require('node:fs');
+const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const vm = require('node:vm');
 
 const rootCache = require('../../../../kline-cache.js');
+
+function defaultSyntaxCheck(scriptPath) {
+  try {
+    const source = fs.readFileSync(scriptPath, 'utf8');
+    new vm.Script(source, { filename: scriptPath });
+    return { status: 0, stdout: '', stderr: '' };
+  } catch (error) {
+    return {
+      status: 1,
+      stdout: '',
+      stderr: error && error.stack ? error.stack : String(error),
+    };
+  }
+}
 
 async function runPaperPreflight({
   projectRoot,
@@ -16,7 +30,7 @@ async function runPaperPreflight({
   simulationConfig = null,
 } = {}) {
   if (!fs.existsSync(dbPath)) {
-    throw new Error(`缺少 SQLite 数据库: ${dbPath}（期望是 market-data.sqlite）`);
+    throw new Error(`缺少 SQLite 数据库: ${dbPath}（期望为 market-data.sqlite）`);
   }
 
   if (!fs.existsSync(nodeModulesPath)) {
@@ -27,10 +41,7 @@ async function runPaperPreflight({
     throw new Error(`缺少交易核心脚本: ${coreScriptPath}`);
   }
 
-  const syntaxCheck = checkScript || ((scriptPath) => spawnSync(nodeExecutable, ['--check', scriptPath], {
-    encoding: 'utf8',
-    windowsHide: true,
-  }));
+  const syntaxCheck = checkScript || defaultSyntaxCheck;
   const syntaxResult = await syntaxCheck(coreScriptPath);
   if (syntaxResult.status !== 0) {
     throw new Error(`交易核心脚本语法检查失败: ${(syntaxResult.stderr || syntaxResult.stdout || '').trim()}`);
@@ -96,5 +107,6 @@ if (require.main === module) {
 }
 
 module.exports = {
+  defaultSyntaxCheck,
   runPaperPreflight,
 };

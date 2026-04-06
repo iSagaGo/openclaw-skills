@@ -21,6 +21,7 @@ const {
 } = require('./live-trading-core-dual-utils.js');
 const tradeStats = require('./trade-stats.js');
 const alertSystem = require('./alert-system.js');
+const { normalizeKnownMojibake } = require('./runtime-text.js');
 
 // ==================== 加载配置 ====================
 
@@ -402,7 +403,7 @@ const _console = { log: console.log, error: console.error, warn: console.warn, d
 function writeLog(level, ...args) {
   const timestamp = new Date().toISOString();
   const levelStr = Object.keys(LOG_LEVEL).find(k => LOG_LEVEL[k] === level) || 'INFO';
-  const msg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+  const msg = normalizeKnownMojibake(args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
   const logLine = `[${timestamp}] [${levelStr}] ${msg}\n`;
 
   // 写入文件
@@ -412,7 +413,7 @@ function writeLog(level, ...args) {
 
   // 根据级别决定是否输出到console
   if (level >= currentLogLevel) {
-    const consoleMsg = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ');
+    const consoleMsg = normalizeKnownMojibake(args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' '));
     if (level === LOG_LEVEL.ERROR) _console.error(consoleMsg);
     else if (level === LOG_LEVEL.WARN) _console.warn(consoleMsg);
     else _console.log(consoleMsg);
@@ -460,11 +461,12 @@ const notifyFailure = { count: 0, lastError: '', lastTime: 0 };
 async function sendNotification(message) {
   const notificationFile = path.join(BASE_DIR, `data-${mode}`, 'notification.txt');
   const timestamp = new Date().toISOString();
-  const fullMessage = `[${timestamp}] ${message}\n`;
+  const cleanMessage = normalizeKnownMojibake(String(message));
+  const fullMessage = `[${timestamp}] ${cleanMessage}\n`;
 
   // 写入文件（始终记录）
-  fs.appendFileSync(notificationFile, fullMessage);
-  console.log(`通知: ${message}`);
+  fs.appendFileSync(notificationFile, fullMessage, 'utf8');
+  console.log(`通知: ${cleanMessage}`);
 
   // 限流检查
   const now = Date.now();
@@ -482,7 +484,7 @@ async function sendNotification(message) {
     const execFilePromise = util.promisify(execFile);
 
     const prefix = CONFIG.mode === 'real' ? '[实盘]' : '[模拟]';
-    const telegramMessage = `${prefix} ${message}`;
+    const telegramMessage = `${prefix} ${cleanMessage}`;
 
     await execFilePromise('openclaw', ['message', 'send', '--target', '6311362800', '--message', telegramMessage]);
 
@@ -1323,12 +1325,20 @@ const TIMING_CONFIG = {
   maxSilentTime: 15 * 60 * 1000
 };
 
-function getNextCheckTime() {
-  const now = Date.now();
-  const nextTime = new Date(now);
+const runtimeStatusState = {
+  lastCheckStartedAt: null,
+  lastCheckCompletedAt: null,
+  lastCheckReason: null,
+  lastCheckSucceeded: null,
+  lastCheckError: null,
+  nextCheckAt: null,
+};
+
+function getNextCheckTime(baseTime = Date.now()) {
+  const nextTime = new Date(baseTime);
   const currentMinute = nextTime.getMinutes();
 
-  // 固定10分钟间隔：00:10, 10:10, 20:10, 30:10, 40:10, 50:10
+  // 每 10 分钟在第 10 秒检查一次：00:10、10:10、20:10、30:10、40:10、50:10
   const nextSlot = Math.ceil((currentMinute + 1) / 10) * 10;
   if (nextSlot >= 60) {
     nextTime.setHours(nextTime.getHours() + 1, 0, 10, 0);
@@ -1339,28 +1349,40 @@ function getNextCheckTime() {
   return nextTime.getTime();
 }
 
-function scheduleNextCheck() {
-  const nextTime = getNextCheckTime();
-  const delay = Math.max(nextTime - Date.now(), 1000); // 至少等1秒，防止时钟跳变导致快速循环
+function scheduleNextCheck(baseTime = Date.now()) {
+  const nextTime = getNextCheckTime(baseTime);
+  const delay = Math.max(nextTime - Date.now(), 1000); // 至少等待 1 秒，避免出现负数或零延迟
+  runtimeStatusState.nextCheckAt = new Date(nextTime).toISOString();
+  writeHeartbeatSnapshot();
 
-  console.log(`下次检查: ${new Date(nextTime).toISOString()} (${Math.round(delay / 1000)}秒后)`);
+  console.log(`下次检查: ${new Date(nextTime).toISOString()} (${Math.round(delay / 1000)}秒)`);
 
   setTimeout(async () => {
-    await checkAndTradeWithRetry();
-    scheduleNextCheck();
+    await checkAndTradeWithRetry('scheduled');
+    scheduleNextCheck(Date.now());
   }, delay);
 }
 
-async function checkAndTradeWithRetry() {
+async function checkAndTradeWithRetry(reason = 'scheduled') {
   let lastError = null;
+  runtimeStatusState.lastCheckReason = reason;
+  runtimeStatusState.lastCheckStartedAt = new Date().toISOString();
+  runtimeStatusState.lastCheckCompletedAt = null;
+  runtimeStatusState.lastCheckSucceeded = null;
+  runtimeStatusState.lastCheckError = null;
+  writeHeartbeatSnapshot();
 
   for (let attempt = 1; attempt <= TIMING_CONFIG.maxRetries; attempt++) {
     try {
       await checkAndTrade();
+      runtimeStatusState.lastCheckCompletedAt = new Date().toISOString();
+      runtimeStatusState.lastCheckSucceeded = true;
+      runtimeStatusState.lastCheckError = null;
+      writeHeartbeatSnapshot();
       return;
     } catch (error) {
       lastError = error;
-      console.error(`检查失败 (尝试 ${attempt}/${TIMING_CONFIG.maxRetries}):`, error.message);
+      console.error(`检查失败（重试 ${attempt}/${TIMING_CONFIG.maxRetries}）:`, error.message);
 
       if (attempt < TIMING_CONFIG.maxRetries) {
         console.log(`${TIMING_CONFIG.retryDelay / 1000}秒后重试...`);
@@ -1369,11 +1391,13 @@ async function checkAndTradeWithRetry() {
     }
   }
 
-  console.error('所有重试失败:', lastError.message);
-  await sendNotification(`⚠️ 检查失败（${TIMING_CONFIG.maxRetries}次重试）: ${lastError.message}`);
+  runtimeStatusState.lastCheckCompletedAt = new Date().toISOString();
+  runtimeStatusState.lastCheckSucceeded = false;
+  runtimeStatusState.lastCheckError = lastError && lastError.message ? lastError.message : String(lastError || 'unknown error');
+  writeHeartbeatSnapshot();
+  console.error('检查最终失败:', lastError.message);
+  await sendNotification(`模拟盘检查连续${TIMING_CONFIG.maxRetries}次失败: ${lastError.message}`);
 }
-
-// ==================== 状态持久化 ====================
 const STATE_SAVE_INTERVAL = 5 * 60 * 1000; // 每5分钟保存一次
 
 function saveState() {
@@ -1438,49 +1462,60 @@ function loadState() {
 // 启动时加载状态
 loadState();
 
+function buildHeartbeatPayload() {
+  return {
+    timestamp: new Date().toISOString(),
+    mode: mode,
+    balance: state.balance,
+    positions: Object.keys(state.positions).length,
+    positionDetails: Object.entries(state.positions).map(([sym, p]) => ({
+      symbol: sym,
+      direction: p.direction,
+      entry: p.entry,
+      stopLoss: p.stopLoss,
+      takeProfit: p.takeProfit,
+      hasBOS: p.hasBOS,
+      entryTime: p.entryTime
+    })),
+    trades: state.stats.totalTrades,
+    selfCheck: Object.entries(selfCheck.failures).filter(([_, f]) => f.count > 0).map(([op, f]) => ({
+      operation: op, count: f.count, lastError: f.lastError
+    })),
+    riskControl: {
+      circuitBreaker: riskState.circuitBreaker,
+      circuitBreakerReason: riskState.circuitBreakerReason || '',
+      dailyLossPct: riskState.dailyLossPct,
+      peakBalance: riskState.peakBalance,
+      drawdownPct: riskState.peakBalance > 0 ? ((riskState.peakBalance - state.balance) / riskState.peakBalance * 100) : 0,
+      apiFailCount: riskState.apiFailCount
+    },
+    lastCheckStartedAt: runtimeStatusState.lastCheckStartedAt,
+      lastCheckCompletedAt: runtimeStatusState.lastCheckCompletedAt,
+      lastCheckReason: runtimeStatusState.lastCheckReason,
+      lastCheckSucceeded: runtimeStatusState.lastCheckSucceeded,
+      lastCheckError: runtimeStatusState.lastCheckError,
+      nextCheckAt: runtimeStatusState.nextCheckAt,
+  };
+}
+
+function writeHeartbeatSnapshot() {
+  const heartbeat = buildHeartbeatPayload();
+  const heartbeatFile = path.join(BASE_DIR, `data-${mode}`, 'heartbeat.json');
+  const tmpHb = heartbeatFile + '.tmp';
+  fs.writeFileSync(tmpHb, JSON.stringify(heartbeat, null, 2));
+  fs.renameSync(tmpHb, heartbeatFile);
+}
+
 function startHeartbeat() {
-  // 每5分钟保存状态
+  // ?5??????
   setInterval(() => {
     saveState();
   }, STATE_SAVE_INTERVAL);
 
   setInterval(() => {
-    const heartbeat = {
-      timestamp: new Date().toISOString(),
-      mode: mode,
-      balance: state.balance,
-      positions: Object.keys(state.positions).length,
-      positionDetails: Object.entries(state.positions).map(([sym, p]) => ({
-        symbol: sym,
-        direction: p.direction,
-        entry: p.entry,
-        stopLoss: p.stopLoss,
-        takeProfit: p.takeProfit,
-        hasBOS: p.hasBOS,
-        entryTime: p.entryTime
-      })),
-      trades: state.stats.totalTrades,
-      selfCheck: Object.entries(selfCheck.failures).filter(([_, f]) => f.count > 0).map(([op, f]) => ({
-        operation: op, count: f.count, lastError: f.lastError
-      })),
-      riskControl: {
-        circuitBreaker: riskState.circuitBreaker,
-        circuitBreakerReason: riskState.circuitBreakerReason || '',
-        dailyLossPct: riskState.dailyLossPct,
-        peakBalance: riskState.peakBalance,
-        drawdownPct: riskState.peakBalance > 0 ? ((riskState.peakBalance - state.balance) / riskState.peakBalance * 100) : 0,
-        apiFailCount: riskState.apiFailCount
-      }
-    };
-
-    const heartbeatFile = path.join(BASE_DIR, `data-${mode}`, 'heartbeat.json');
-    const tmpHb = heartbeatFile + '.tmp';
-    fs.writeFileSync(tmpHb, JSON.stringify(heartbeat, null, 2));
-    fs.renameSync(tmpHb, heartbeatFile);
+    writeHeartbeatSnapshot();
   }, TIMING_CONFIG.heartbeatInterval);
 }
-
-// ==================== 优雅退出 ====================
 let isShuttingDown = false;
 async function gracefulShutdown(signal) {
   if (isShuttingDown) return;
@@ -1613,12 +1648,12 @@ async function start() {
   console.log('');
 
   startHeartbeat();
-  console.log('✅ 心跳检测已启动');
+  console.log('启动首轮检查开始。');
 
-  await checkAndTradeWithRetry();
+  await checkAndTradeWithRetry('startup');
 
-  scheduleNextCheck();
-  console.log('✅ 智能调度已启动');
+  scheduleNextCheck(Date.now());
+  console.log('启动首轮检查已完成。');
 }
 
 start().catch(console.error);

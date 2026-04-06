@@ -6,14 +6,14 @@ const path = require('node:path');
 
 const guard = require('../encoding-guard');
 
-const CLEAN_SUMMARY_PATH = 'pa-live-trading-v3/PA-Live-Trading-V3-\u5f00\u53d1\u603b\u7ed3.md';
-const BROKEN_SUMMARY_PATH = `pa-live-trading-v3/PA-Live-Trading-V3-${guard.MOJIBAKE_MARKERS[0]}${guard.MOJIBAKE_MARKERS[1]}${guard.MOJIBAKE_MARKERS[18]}.md`;
+const CLEAN_SUMMARY_PATH = 'pa-live-trading-v3/PA-Live-Trading-V3-开发总结.md';
+const BROKEN_SUMMARY_PATH = `pa-live-trading-v3/PA-Live-Trading-V3-${guard.MOJIBAKE_MARKERS[0]}${guard.MOJIBAKE_MARKERS[1]}${guard.MOJIBAKE_MARKERS[2]}.md`;
 const REPLACEMENT_CHAR = String.fromCharCode(0xfffd);
 
 test('detectFileIssues accepts clean UTF-8 content and normal Chinese file names', () => {
   const issues = guard.detectFileIssues(
     CLEAN_SUMMARY_PATH,
-    Buffer.from('# \u81ea\u52a8\u4ea4\u6613\u7cfb\u7edf\n\n\u5168\u90e8\u6b63\u5e38\u3002\n', 'utf8'),
+    Buffer.from('# 自动交易系统\n\n全部正常。\n', 'utf8'),
     { allowlist: guard.createEmptyAllowlist() }
   );
 
@@ -53,6 +53,29 @@ test('detectFileIssues rejects replacement characters and mojibake content', () 
   );
 });
 
+test('detectFileIssues rejects real mojibake samples from runtime files', () => {
+  const issues = guard.detectFileIssues(
+    'pa-live-trading-v3/live-trading-core-dual.js',
+    Buffer.from(`console.log("${guard.MOJIBAKE_MARKERS[0]}: PA Live Trading V3 - Simulation");\n`, 'utf8'),
+    { allowlist: guard.createEmptyAllowlist() }
+  );
+
+  assert.ok(issues.some((issue) => issue.type === 'mojibake-content'));
+});
+
+test('detectFileIssues rejects real mojibake samples from paper preflight errors', () => {
+  const preflightToken = guard.MOJIBAKE_MARKERS.find((token) => token.includes('SQLite'));
+  assert.ok(preflightToken, 'expected a preflight-specific mojibake token');
+
+  const issues = guard.detectFileIssues(
+    'pa-live-trading-v3/scripts/windows/paper-preflight.js',
+    Buffer.from(`throw new Error(${preflightToken} broken preflight);\n`, 'utf8'),
+    { allowlist: guard.createEmptyAllowlist() }
+  );
+
+  assert.ok(issues.some((issue) => issue.type === 'mojibake-content'));
+});
+
 test('detectFileIssues rejects mojibake file names unless allowlisted for heuristic checks', () => {
   const relPath = BROKEN_SUMMARY_PATH;
 
@@ -77,6 +100,8 @@ test('selectFilesForScan respects project prefix, text file types, and staged mo
   const trackedFiles = [
     'pa-live-trading-v3/README.md',
     'pa-live-trading-v3/trading-functions.js',
+    'pa-live-trading-v3/scripts/windows/start-paper.ps1',
+    'pa-live-trading-v3/scripts/windows/start-paper.bat',
     'pa-live-trading-v3/package-lock.json',
     'pa-live-trading-v3/node_modules/demo/readme.md',
     'evm-toolkit/README.md',
@@ -92,6 +117,8 @@ test('selectFilesForScan respects project prefix, text file types, and staged mo
     [
       'pa-live-trading-v3/README.md',
       'pa-live-trading-v3/trading-functions.js',
+      'pa-live-trading-v3/scripts/windows/start-paper.ps1',
+      'pa-live-trading-v3/scripts/windows/start-paper.bat',
       'pa-live-trading-v3/package-lock.json',
     ]
   );

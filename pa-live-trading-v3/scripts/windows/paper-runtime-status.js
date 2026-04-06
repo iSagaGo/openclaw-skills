@@ -1,4 +1,4 @@
-﻿const fs = require('node:fs');
+const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -11,6 +11,7 @@ const {
   loadServiceConfig,
   readJsonIfExists,
 } = require('./paper-service-lib');
+const { STATUS_MESSAGES } = require('../../runtime-text');
 
 function parseDate(value) {
   if (!value) {
@@ -37,35 +38,85 @@ function computePaperStatus({
   const heartbeatFreshMs = (config.heartbeatFreshSec || DEFAULT_SERVICE_CONFIG.heartbeatFreshSec) * 1000;
   const coreProcessAlive = Boolean(coreProcess && coreProcess.alive);
   const webProcessAlive = Boolean(webProcess && webProcess.alive);
-  const heartbeatAt = parseDate(heartbeat && (heartbeat.timestamp || heartbeat.time || heartbeat.generatedAt || heartbeat.updatedAt));
+  const coreStartedAt = parseDate(
+    (coreProcess && coreProcess.creationDate)
+    || (coreRecord && coreRecord.createdAt),
+  );
+  const rawHeartbeatAt = parseDate(heartbeat && (heartbeat.timestamp || heartbeat.time || heartbeat.generatedAt || heartbeat.updatedAt));
+  const heartbeatMatchesCurrentCore = Boolean(
+    rawHeartbeatAt
+    && (
+      !coreStartedAt
+      || rawHeartbeatAt.getTime() >= coreStartedAt.getTime()
+    )
+  );
+  const heartbeatAt = heartbeatMatchesCurrentCore ? rawHeartbeatAt : null;
+  const lastCheckStartedAt = heartbeatMatchesCurrentCore ? parseDate(heartbeat && heartbeat.lastCheckStartedAt) : null;
+  const lastCheckCompletedAt = heartbeatMatchesCurrentCore ? parseDate(heartbeat && heartbeat.lastCheckCompletedAt) : null;
+  const nextCheckAt = heartbeatMatchesCurrentCore ? parseDate(heartbeat && heartbeat.nextCheckAt) : null;
+  const lastCheckReason = heartbeatMatchesCurrentCore && heartbeat && heartbeat.lastCheckReason
+    ? String(heartbeat.lastCheckReason)
+    : null;
+  const hasLastCheckSucceeded = Boolean(
+    heartbeatMatchesCurrentCore
+    && heartbeat
+    && Object.prototype.hasOwnProperty.call(heartbeat, 'lastCheckSucceeded')
+  );
+  const lastCheckSucceeded = hasLastCheckSucceeded ? heartbeat.lastCheckSucceeded === true : null;
+  const lastCheckError = heartbeatMatchesCurrentCore && heartbeat && heartbeat.lastCheckError
+    ? String(heartbeat.lastCheckError)
+    : null;
   const heartbeatFresh = Boolean(heartbeatAt && (now.getTime() - heartbeatAt.getTime()) <= heartbeatFreshMs);
-  const coreStartedAt = parseDate(coreRecord && coreRecord.createdAt);
   const withinStartupWindow = Boolean(
     coreProcessAlive
     && coreStartedAt
     && (now.getTime() - coreStartedAt.getTime()) <= startupTimeoutMs
   );
+  const startupCheckObserved = Boolean(
+    coreProcessAlive
+    && lastCheckReason === 'startup'
+    && lastCheckStartedAt
+  );
+  const startupCheckCompleted = Boolean(startupCheckObserved && lastCheckCompletedAt);
+  const startupCheckFailed = Boolean(startupCheckCompleted && lastCheckSucceeded === false);
+  const startupCheckSucceeded = Boolean(startupCheckCompleted && lastCheckSucceeded === true);
+  const startupReady = Boolean(startupCheckSucceeded || (heartbeatFresh && !startupCheckFailed));
+  const startupCheckPending = Boolean(
+    coreProcessAlive
+    && webProcessAlive
+    && withinStartupWindow
+    && startupCheckObserved
+    && !startupCheckCompleted
+  );
 
   let status = 'not-running';
-  let message = '模拟盘未运行';
+  let message = STATUS_MESSAGES['not-running'];
 
   if (coreProcessAlive && webProcessAlive) {
-    if (heartbeatFresh) {
+    if (startupCheckPending) {
+      status = 'running-awaiting-first-heartbeat';
+      message = STATUS_MESSAGES['running-awaiting-startup-check'];
+    } else if (startupCheckFailed) {
+      status = 'running-stale';
+      message = '\u6a21\u62df\u76d8\u5df2\u542f\u52a8\uff0c\u4f46\u542f\u52a8\u9996\u8f6e\u68c0\u67e5\u5931\u8d25';
+    } else if (heartbeatFresh) {
       status = 'running-healthy';
-      message = '模拟盘运行正常';
+      message = lastCheckReason === 'startup' && startupCheckSucceeded
+        ? STATUS_MESSAGES['running-healthy-startup-checked']
+        : STATUS_MESSAGES['running-healthy'];
     } else if (withinStartupWindow) {
       status = 'running-awaiting-first-heartbeat';
-      message = '模拟盘已启动，等待首个心跳';
+      message = STATUS_MESSAGES['running-awaiting-first-heartbeat'];
     } else {
       status = 'running-stale';
-      message = '模拟盘进程存在，但心跳已过期';
+      message = STATUS_MESSAGES['running-stale'];
     }
   } else if (coreProcessAlive && !webProcessAlive) {
     status = 'running-degraded-web-down';
-    message = '模拟盘交易核心仍在运行，但 Web 控制台不可用';
+    message = STATUS_MESSAGES['running-degraded-web-down'];
   } else if (!coreProcessAlive && webProcessAlive) {
     status = 'core-down-web-up';
-    message = '策略核心异常：交易核心进程未运行';
+    message = STATUS_MESSAGES['core-down-web-up'];
   }
 
   return {
@@ -75,7 +126,17 @@ function computePaperStatus({
     coreProcessAlive,
     webProcessAlive,
     heartbeatFresh,
+    startupCheckObserved,
+    startupCheckCompleted,
+    startupCheckFailed,
+    startupReady,
+    lastCheckSucceeded,
+    lastCheckError,
     heartbeatAt: heartbeatAt ? heartbeatAt.toISOString() : null,
+    lastCheckStartedAt: lastCheckStartedAt ? lastCheckStartedAt.toISOString() : null,
+    lastCheckCompletedAt: lastCheckCompletedAt ? lastCheckCompletedAt.toISOString() : null,
+    lastCheckReason,
+    nextCheckAt: nextCheckAt ? nextCheckAt.toISOString() : null,
     coreLogUpdatedAt: logTimes.coreLogUpdatedAt || null,
     serviceLogUpdatedAt: logTimes.serviceLogUpdatedAt || null,
     webLogUpdatedAt: logTimes.webLogUpdatedAt || null,
@@ -84,6 +145,35 @@ function computePaperStatus({
     coreRecord,
     webRecord,
   };
+}
+
+function decideStartAction({
+  status,
+  autoRecoverOnStart = true,
+  webPortOccupied = false,
+  webPortOwned = false,
+} = {}) {
+  if (status === 'running-healthy' || status === 'running-awaiting-first-heartbeat') {
+    return { action: 'noop', reason: 'already-healthy' };
+  }
+
+  if (status === 'not-running') {
+    return { action: 'start', reason: 'cold-start' };
+  }
+
+  if (status === 'running-degraded-web-down' || status === 'core-down-web-up' || status === 'running-stale') {
+    if (!autoRecoverOnStart) {
+      return { action: 'fail', reason: 'auto-recover-disabled' };
+    }
+
+    if (webPortOccupied && !webPortOwned) {
+      return { action: 'fail', reason: 'foreign-web-port-conflict' };
+    }
+
+    return { action: 'recover', reason: 'owned-degraded-state' };
+  }
+
+  return { action: 'fail', reason: 'unknown-status' };
 }
 
 function httpStatusForPaperStatus(status) {
@@ -168,24 +258,44 @@ function findProjectProcessByMarker(projectRoot, scriptMarker) {
   }
 }
 
+function parseListeningPidFromNetstatOutput(output, { host = '127.0.0.1', port } = {}) {
+  if (!output || !port) {
+    return null;
+  }
+
+  const expectedLocal = `${host}:${Number(port)}`;
+  const lines = String(output).split(/\r?\n/);
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      continue;
+    }
+
+    const parts = trimmed.split(/\s+/);
+    if (parts.length < 5) {
+      continue;
+    }
+
+    const [protocol, localAddress, , state, pidText] = parts;
+    if (protocol !== 'TCP' || state !== 'LISTENING' || localAddress !== expectedLocal) {
+      continue;
+    }
+
+    const pid = Number(pidText);
+    if (Number.isFinite(pid) && pid > 0) {
+      return pid;
+    }
+  }
+
+  return null;
+}
+
 function getListeningProcessSnapshot({ host = '127.0.0.1', port }) {
   if (!port || !Number.isFinite(Number(port))) {
     return { alive: false };
   }
 
-  const powershell = 'C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
-  const quotedHost = toPowerShellSingleQuotedString(host);
-  const command = [
-    `$listener = Get-NetTCPConnection -LocalAddress ${quotedHost} -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1;`,
-    'if ($null -eq $listener) { exit 3 }',
-    '$p = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $listener.OwningProcess) -ErrorAction SilentlyContinue;',
-    'if ($null -eq $p) { exit 3 }',
-    '$created = [System.Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate).ToString("o");',
-    '$obj = [PSCustomObject]@{ alive = $true; pid = $p.ProcessId; commandLine = $p.CommandLine; creationDate = $created };',
-    '$obj | ConvertTo-Json -Compress',
-  ].join(' ');
-
-  const result = spawnSync(powershell, ['-NoLogo', '-NoProfile', '-Command', command], {
+  const result = spawnSync('netstat', ['-ano', '-p', 'tcp'], {
     encoding: 'utf8',
     windowsHide: true,
   });
@@ -194,11 +304,22 @@ function getListeningProcessSnapshot({ host = '127.0.0.1', port }) {
     return { alive: false };
   }
 
-  try {
-    return normalizeSnapshot(JSON.parse(result.stdout.trim()));
-  } catch (error) {
-    return { alive: false, error: error.message };
+  const pid = parseListeningPidFromNetstatOutput(result.stdout, { host, port });
+  if (!pid) {
+    return { alive: false };
   }
+
+  const snapshot = getWindowsProcessSnapshot(pid);
+  if (snapshot && snapshot.alive) {
+    return snapshot;
+  }
+
+  return {
+    alive: false,
+    pid,
+    commandLine: '',
+    creationDate: null,
+  };
 }
 
 function matchesProjectCommandLine(projectRoot, snapshot, scriptMarker) {
@@ -260,6 +381,7 @@ function loadRuntimeStatus({
   const webRecordSnapshot = webRecord ? getWindowsProcessSnapshot(webRecord.pid) : { alive: false };
   const coreFallbackSnapshot = findProjectProcessByMarker(projectRoot, 'live-trading-core-dual.js');
   const webListenerSnapshot = getListeningProcessSnapshot({ host: config.webHost, port: Number(config.webPort) });
+  const webPortOccupied = Boolean(webListenerSnapshot.alive || webListenerSnapshot.pid);
   const webFallbackSnapshot = webListenerSnapshot.alive
     ? webListenerSnapshot
     : findProjectProcessByMarker(projectRoot, 'paper-console.js');
@@ -279,8 +401,12 @@ function loadRuntimeStatus({
     fallbackSnapshot: webFallbackSnapshot,
     scriptMarker: 'paper-console.js',
   });
+  const webPortOwned = Boolean(
+    (webPortOccupied && matchesProjectCommandLine(projectRoot, webListenerSnapshot, 'paper-console.js'))
+    || (webPortOccupied && webProcess.alive)
+  );
 
-  return computePaperStatus({
+  const status = computePaperStatus({
     now,
     config,
     coreRecord,
@@ -296,6 +422,14 @@ function loadRuntimeStatus({
     liveStateExists: fs.existsSync(paths.liveStateFile),
     riskStateExists: fs.existsSync(paths.riskStateFile),
   });
+
+  return {
+    ...status,
+    coreOwned: Boolean(coreProcess.alive),
+    webOwned: Boolean(webProcess.alive),
+    webPortOccupied,
+    webPortOwned,
+  };
 }
 
 if (require.main === module) {
@@ -307,8 +441,10 @@ if (require.main === module) {
 
 module.exports = {
   computePaperStatus,
+  decideStartAction,
   findProjectProcessByMarker,
   getListeningProcessSnapshot,
+  parseListeningPidFromNetstatOutput,
   getWindowsProcessSnapshot,
   httpStatusForPaperStatus,
   loadRuntimeStatus,

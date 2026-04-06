@@ -3,12 +3,13 @@ const path = require('node:path');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const DEFAULT_SERVICE_CONFIG = Object.freeze({
-  launchMode: 'console',
+  launchMode: 'hidden',
   webHost: '127.0.0.1',
   webPort: 8011,
   startupTimeoutSec: 90,
   heartbeatFreshSec: 150,
   logTailLines: 200,
+  autoRecoverOnStart: true,
 });
 
 function stripBom(text) {
@@ -60,6 +61,7 @@ function getServicePaths(projectRoot = PROJECT_ROOT) {
     webScript: path.join(projectRoot, 'web-console', 'paper-console.js'),
     runtimeStatusScript: path.join(projectRoot, 'scripts', 'windows', 'paper-runtime-status.js'),
     preflightScript: path.join(projectRoot, 'scripts', 'windows', 'paper-preflight.js'),
+    logRotationScript: path.join(projectRoot, 'scripts', 'windows', 'paper-log-rotation.js'),
     coreProcessRecord: path.join(dataDir, 'paper.process.json'),
     webProcessRecord: path.join(dataDir, 'paper-web.process.json'),
     heartbeatFile: path.join(dataDir, 'heartbeat.json'),
@@ -112,7 +114,9 @@ function tailLogFile(filePath, { lines = 200 } = {}) {
   }
 
   const content = decodeTextFile(filePath);
-  const allLines = content.split(/\r?\n/).filter((line, index, list) => !(index === list.length - 1 && line === ''));
+  const allLines = content
+    .split(/\r?\n/)
+    .filter((line, index, list) => !(index === list.length - 1 && line === ''));
   const tail = allLines.slice(-lines);
 
   return {
@@ -122,10 +126,37 @@ function tailLogFile(filePath, { lines = 200 } = {}) {
   };
 }
 
+function buildLogArchiveStamp(now = new Date()) {
+  return now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, '').replace('T', '-');
+}
+
+function rotateLogFiles(filePaths, { now = new Date() } = {}) {
+  const stamp = buildLogArchiveStamp(now);
+
+  return filePaths.map((filePath) => {
+    const directory = path.dirname(filePath);
+    fs.mkdirSync(directory, { recursive: true });
+
+    let archivedPath = null;
+    if (fs.existsSync(filePath)) {
+      archivedPath = `${filePath}.bak-${stamp}`;
+      fs.renameSync(filePath, archivedPath);
+    }
+
+    fs.writeFileSync(filePath, '', 'utf8');
+
+    return {
+      targetPath: filePath,
+      archivedPath,
+    };
+  });
+}
+
 module.exports = {
   DEFAULT_SERVICE_CONFIG,
   PROJECT_ROOT,
   appendServiceLog,
+  buildLogArchiveStamp,
   decodeTextFile,
   ensureDataDir,
   getFileUpdatedAt,
@@ -133,6 +164,7 @@ module.exports = {
   getServicePaths,
   loadServiceConfig,
   readJsonIfExists,
+  rotateLogFiles,
   tailLogFile,
   writeJsonAtomic,
 };

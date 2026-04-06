@@ -1,0 +1,17 @@
+{
+  "header": "================ PA 模拟盘状态 ================",
+  "footer": "===============================================",
+  "status": "状态",
+  "mode": "模式",
+  "message": "说明",
+  "coreAlive": "核心进程存活",
+  "webAlive": "Web 进程存活",
+  "lastHeartbeat": "最近心跳",
+  "lastCoreLog": "最近核心日志",
+  "lastCheckCompletedAt": "最近检查完成",
+  "nextCheckAt": "下次计划检查",
+  "serviceLog": "服务日志",
+  "coreLog": "核心日志",
+  "webConsole": "Web 控制台",
+  "emptyValue": "暂无"
+}
