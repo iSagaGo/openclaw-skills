@@ -1,0 +1,8 @@
+{
+  "devDependencies": {
+    "solc": "^0.8.34"
+  },
+  "dependencies": {
+    "ethers": "^6.16.0"
+  }
+}
